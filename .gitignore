@@ -1,0 +1,8 @@
+build/
+data/
+analysis/out/
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
+*.local.md

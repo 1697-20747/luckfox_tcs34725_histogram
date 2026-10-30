@@ -1,0 +1,34 @@
+#!/bin/sh
+# luckfox_tcs34725_histogram: start the TCS34725 light logger at boot.
+# Installed to /etc/init.d/ by board/install_on_board.sh. Runs after
+# S99luckfoxconfigload (which enables I2C2 from /etc/luckfox.cfg).
+# Page: port 8081 (from a Mac over USB: tools/open_page.sh).
+# Settings: /root/tcs_logger/tcs_logger.env (TCS_ARGS="--gain 16 ...").
+APP=/root/tcs_logger
+PIDFILE=/var/run/tcs_logger-loop.pid
+case "$1" in
+	start)
+		[ -x $APP/tcs_logger ] || exit 0
+		TCS_ARGS=""
+		[ -f $APP/tcs_logger.env ] && . $APP/tcs_logger.env
+		# restart loop: if the logger ever exits, start it again in 5 s
+		(
+			while :; do
+				$APP/tcs_logger --www $APP/www $TCS_ARGS >> /tmp/tcs_logger.log 2>&1
+				sleep 5
+			done
+		) &
+		echo $! > $PIDFILE
+		;;
+	stop)
+		[ -f $PIDFILE ] && kill "$(cat $PIDFILE)" 2>/dev/null
+		rm -f $PIDFILE
+		killall tcs_logger 2>/dev/null   # SIGTERM: closes an open recording cleanly
+		;;
+	restart)
+		"$0" stop; sleep 1; "$0" start
+		;;
+	*)
+		echo "usage: $0 start|stop|restart"; exit 1
+		;;
+esac
