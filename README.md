@@ -2,8 +2,9 @@
 
 A light logger for a **Luckfox Pico Ultra** (RV1106G3) with an **ams TCS34725** RGB + clear light sensor.
 It records the live sensor output to CSV files, keeps a **log-binned light histogram**, and serves a
-small web page from the board. The goal is to compare **lens filter A against filter B** under the same
-light, then analyse the recordings on the Mac.
+small web page from the board. The goal is to compare lens filters under the same light: label each
+recording on the page in your own words (e.g. "glasses lens, not blue filter"), record as many datasets
+as you like in a session, then analyse them on the Mac.
 
 It runs on a **new board with Luckfox's factory Buildroot image**, with no firmware rebuild. It is
 installed and viewed over the **USB cable**. Build tooling, code style and the web page's look come
@@ -13,8 +14,8 @@ from [`luckfox_buildroot_yolo`](../luckfox_buildroot_yolo), which this project d
 TCS34725 ──I2C2 (0x29)──► tcs_logger (one static binary on the board)
                             ├─ sample at the end of every integration (AINT flag)
                             ├─ lux + CCT (ams DN40), counts normalised per ms·gain
-                            ├─ log lux histogram: live + one per label (A, B, …)
-                            ├─ CSV per recording → /userdata/tcs_logs/
+                            ├─ log lux histogram: live + one per dataset
+                            ├─ sessions of labelled datasets → /userdata/tcs_logs/session-NNN_…/
                             └─ web page + JSON API on :8081
 Mac: tools/open_page.sh (adb forward) · tools/pull_logs.sh · analysis/compare_ab.py
 ```
@@ -87,7 +88,7 @@ bash tools/open_page.sh
 on the board. That script:
 - installs `/root/tcs_logger/` (the program, `www/` and `tcs_logger.env`) and `/etc/init.d/S99tcs_logger`,
   which starts the logger at every boot and restarts it if it exits;
-- creates `/userdata/tcs_logs/`;
+- creates `/userdata/tcs_logs/`, where the sessions go;
 - adds `I2C2_M0_STATUS=1` and `I2C2_M0_SPEED=100000` to `/etc/luckfox.cfg`. Luckfox's
   `S99luckfoxconfigload` applies that file at every boot.
 
@@ -106,50 +107,81 @@ The web page uses the same layout and style as the YOLO project's page:
 
 - **Live:** lux, CCT, a C/R/G/B bar chart, raw and normalised counts, and how much of the sensor's range
   is in use (it shows **SATURATED** in red if it overflows).
+- **Record:**
+  - **Label:** free text, up to 80 characters (e.g. `glasses lens, not blue filter`). Labels already
+    used in the session are offered as you type.
+  - **Duration:** fixed (30 s to 5 min) or until stopped.
+  - **● Record** starts a new dataset with that label, from that moment on. Pressing it again while
+    recording saves the current dataset and starts the next one. **Stop** ends it.
+  - **+ New session** saves any recording in progress and starts a new, empty session. Earlier sessions
+    stay on the board untouched, and nothing is ever deleted or overwritten.
 - **Log light histogram:** the fraction of samples per bin, 10 bins per decade of lux. Grey is live since
-  the last reset; each label's latest recording is overlaid in its own colour.
+  the last reset; every dataset of the current session is overlaid in its own colour. Click a chip to
+  hide or show it.
+- **Datasets in this session:** the mean normalised C/R/G/B of each dataset, and C%/R%/G%/B% relative to
+  the reference dataset. The reference is the first dataset; pick another with its ◉ button.
+- **Live:** lux, CCT, C/R/G/B bars, raw and normalised counts, and how much of the sensor's range is in
+  use (it shows **SATURATED** in red if it overflows).
 - **Lux, last 5 minutes:** a log-scale strip chart.
-- **A vs B:** mean normalised C/R/G/B for each label, and each label as a percentage of the first one.
-- **Record:** a label (A/B toggle, or type any label), a note, a duration (fixed, or until stopped),
-  Start / Stop.
 - **Sensor:** gain (1/4/16/60×), integration time (2.4–614 ms), auto-gain.
-- **Recordings:** click a file to download it.
+- **Sessions on the board:** every session with its datasets. Click a dataset to download its CSV, or
+  "whole session" to get every dataset of that session as one CSV.
 
-### A vs B procedure
+A session holds up to 99 datasets. If the board restarts, the logger carries on in the latest session
+with its datasets and histograms reloaded.
 
-1. Fit filter **A**. Choose a gain and integration time that put "Range" at roughly 20–70% and never
-   saturated. Leave auto-gain **off**, so both recordings use the same settings.
-2. Label **A**, note (e.g. "Hoya UV, LED panel 30 cm"), 60 s, **Start**. Don't touch anything until it stops.
-3. Fit filter **B** and record it with label **B**, same settings.
-4. Optional, recommended: record **A** again. If both A runs agree, the light was stable.
-5. The **A vs B** card shows the transmission ratios right away. For the full analysis, see below.
+### Comparing filters
+
+1. **+ New session** for the day's test.
+2. With no filter (or your reference filter) in place, choose a gain and integration time that put
+   "Range" at roughly 20–70% and never saturated. Leave auto-gain **off**, so every dataset uses the
+   same settings.
+3. Label `no filter`, 60 s, **● Record**. Don't touch anything until it stops.
+4. Fit the next filter, type its label (e.g. `glasses lens, not blue filter`), **● Record**. Repeat for
+   each filter.
+5. Recommended: record the reference again at the end. If the two runs agree, the light was stable.
+6. The **Datasets** table shows the transmission percentages right away. For the full analysis, see below.
 
 ## Data
 
-`/userdata/tcs_logs/<YYYYmmdd-HHMMSS>_<label>.csv`, one row per sample (~10 per second at 101 ms):
+```
+/userdata/tcs_logs/
+  session-001_20261030-101500/
+    datasets.tsv                          index: dataset, file, label, start, samples, means
+    01_no-filter.csv                      one row per sample (~10 per second at 101 ms)
+    01_no-filter_hist.csv                 log lux histogram, written when the dataset stops
+    02_glasses-lens-not-blue-filter.csv
+    02_glasses-lens-not-blue-filter_hist.csv
+  session-002_20261031-093000/
+    ...
+```
+
+Each dataset file starts with its label and metadata:
 
 ```
-# tcs_logger 1
-# label=A
-# note=Hoya UV, LED panel 30 cm
+# tcs_logger 2
+# session=session-001_20261030-101500
+# dataset=2
+# label=glasses lens, not blue filter
 # sensor_id=0x44
-# started_utc=2026-10-30T10:13:06Z
+# started_utc=2026-10-30T10:16:12Z
 # duration_s=60
-t_unix,t_rel_s,seq,label,atime_ms,gain,c,r,g,b,c_n,r_n,g_n,b_n,ir,lux,cct_k,saturated
-1793355186.320,0.101,12,A,100.8,4,1054,432,366,256,2.61409,1.07143,0.90774,0.63492,0.0,246.317,3653,0
+t_unix,t_rel_s,seq,dataset,label,atime_ms,gain,c,r,g,b,c_n,r_n,g_n,b_n,ir,lux,cct_k,saturated
+1793355372.406,0.041,611,2,"glasses lens, not blue filter",100.8,4,508,294,160,53,1.26,0.729,0.397,0.131,0.0,135.8,2501,0
 ```
 
 | Column | |
 |---|---|
+| `dataset`, `label` | dataset number in the session, and its label (quoted when it contains a comma) |
 | `c r g b` | raw 16-bit counts |
 | `c_n r_n g_n b_n` | counts ÷ (integration ms × gain): **the values to compare**, valid across settings |
 | `ir` | infrared estimate, (R+G+B−C)/2 |
 | `lux`, `cct_k` | ams DN40 formulas, coefficients for an uncovered sensor. With a filter in front they are relative values, not calibrated lux |
 | `saturated` | 1 if the clear channel hit full scale (dropped by the analysis) |
 
-When a recording stops, `<name>_hist.csv` is written next to it: the log lux histogram
-(`lo_lux,hi_lux,count`, with under/over-range rows). The file is flushed after every row and synced to
-eMMC every 5 s, so a power cut loses at most a few seconds.
+`_hist.csv` holds the log lux histogram (`lo_lux,hi_lux,count`, with under- and over-range rows). The
+dataset file is flushed after every row and synced to eMMC every 5 s, so a power cut loses at most a few
+seconds. `datasets.tsv` is updated when each dataset starts and stops.
 
 ## Analysis (on the Mac)
 
@@ -160,15 +192,23 @@ bash tools/pull_logs.sh
 pip3 install -r analysis/requirements.txt
 ```
 ```bash
-python3 analysis/compare_ab.py --latest data/board
+python3 analysis/compare_ab.py --latest-session data/board
 ```
 
-Or name the files yourself (the first is the reference): `python3 analysis/compare_ab.py A.csv B.csv A2.csv`.
-Use `--skip 2` to drop the first seconds of each recording.
+`tools/pull_logs.sh` copies every session to `data/board/` (files already there are kept). Then:
+
+| Command | Compares |
+|---|---|
+| `--latest-session data/board` | every dataset of the newest session; the first is the reference |
+| `--session data/board/session-001_…` | one particular session |
+| `--session DIR --ref 3` | the same, with dataset #3 as the reference |
+| `file1.csv file2.csv …` | any dataset files, even from different sessions; the first is the reference |
+
+Use `--skip 2` to drop the first seconds of each dataset.
 
 It prints and saves to `analysis/out/<timestamp>/`:
-- `report.md`, `summary.csv`: per file and channel, the mean, std, CV, median and 5/95th percentiles.
-- `ratios.csv`: the transmission of each file relative to the reference, per channel, with a 95% CI and
+- `report.md`, `summary.csv`: per dataset and channel, the mean, std, CV, median and 5/95th percentiles.
+- `ratios.csv`: the transmission of each dataset relative to the reference, per channel, with a 95% CI and
   Welch's t.
 - `histogram.png` (log light histograms overlaid), `channels.png` (distributions and transmission bars),
   `timeseries.png`.
@@ -181,9 +221,10 @@ make test
 ```bash
 make sim
 ```
-`make sim` runs the logger with a simulated sensor at http://localhost:8081/, with recordings in
-`data/sim/`. In simulation, label **B** imitates a blue-cutting filter, so the A/B path can be tested
-end to end.
+`make sim` runs the logger with a simulated sensor at http://localhost:8081/, with sessions in
+`data/sim/`. In simulation each label gets its own made-up filter (a label containing "no filter",
+"none", "open" or "bare" gets none, and one containing "blue" cuts blue strongly), so the whole path can
+be tested end to end.
 
 ## Layout
 
@@ -191,7 +232,7 @@ end to end.
 |---|---|
 | `src/tcs34725.[ch]` | sensor driver (i2c-dev), DN40 lux/CCT, saturation, simulator |
 | `src/hist.[ch]` | log-binned histogram |
-| `src/tcs_logger.c` | sampling loop, recordings, HTTP server and JSON API |
+| `src/tcs_logger.c` | sampling loop, sessions and datasets, HTTP server and JSON API |
 | `www/index.html` | the page (self-contained; works offline over USB) |
 | `board/` | init script, settings file, on-board installer |
 | `tools/` | `build.sh`, `deploy.sh`, `open_page.sh`, `pull_logs.sh`, `check_board.sh` |
@@ -202,11 +243,13 @@ end to end.
 
 | Endpoint | |
 |---|---|
-| `/api/live` | latest sample, settings, recording state |
-| `/api/hist`, `/api/hist/reset` | live and per-label histograms (and label means) |
-| `/api/start?label=A&note=…&seconds=60`, `/api/stop` | recordings |
+| `/api/live` | latest sample, settings, session, recording state |
+| `/api/hist`, `/api/hist/reset` | live histogram, and every dataset of the session (histogram + means) |
+| `/api/start?label=<text>&seconds=60`, `/api/stop` | start a new dataset / stop it |
+| `/api/session/new` | stop any recording and start a new session |
 | `/api/settings?gain=16&atime_ms=153.6&autogain=0` | sensor settings |
-| `/api/files`, `/files/<name>` | list and download recordings |
+| `/api/sessions` | every session and its datasets |
+| `/files/<session>/<file>`, `/files/<session>/all.csv` | download a dataset, or a whole session as one CSV |
 | `/api/time?epoch_ms=…` | the page sets the board clock (no RTC battery); ignored while recording |
 
 ### Settings

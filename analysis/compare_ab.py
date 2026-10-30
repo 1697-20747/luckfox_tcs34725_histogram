@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Compare two (or more) tcs_logger recordings: lens filter A vs B.
+"""Compare tcs_logger datasets, e.g. lens filters: one session, or any files.
 
-    python3 analysis/compare_ab.py data/board/20261030-101500_A.csv data/board/20261030-102000_B.csv
-    python3 analysis/compare_ab.py --latest data/board          # newest A and newest B in a folder
+    python3 analysis/compare_ab.py --latest-session data/board          # newest session pulled
+    python3 analysis/compare_ab.py --session data/board/session-002_20261030-101500
+    python3 analysis/compare_ab.py --session DIR --ref 3                 # dataset #3 as reference
+    python3 analysis/compare_ab.py file1.csv file2.csv ...               # first file = reference
 
-The first file is the reference. For each file it reports per-channel
+A session's datasets are taken in order from its datasets.tsv. The reference
+is the first dataset unless --ref picks another. For each dataset it reports per-channel
 statistics of the normalised counts (counts per ms per gain, so recordings at
 different gain / integration settings compare directly), then each other
 file's transmission relative to the reference per channel, with a 95%
@@ -62,6 +65,7 @@ def load(path):
             cols[name] = np.array(vals)
     meta.setdefault("label", os.path.basename(path))
     meta["file"] = os.path.basename(path)
+    meta["name"] = f"#{meta['dataset']} {meta['label']}" if "dataset" in meta else meta["label"]
     meta["rows"] = len(rows)
     return meta, cols
 
@@ -100,30 +104,46 @@ def log_hist(lux):
     return edges, counts
 
 
-def latest_pair(folder):
-    files = sorted(f for f in glob.glob(os.path.join(folder, "*.csv")) if not f.endswith("_hist.csv"))
-    pick = {}
-    for f in files:   # names start with a timestamp, so the last one wins
-        label = os.path.basename(f)[:-4].split("_", 2)[-1]
-        if label in ("A", "B"):
-            pick[label] = f
-    if "A" not in pick or "B" not in pick:
-        sys.exit(f"{folder}: need at least one *_A.csv and one *_B.csv")
-    return [pick["A"], pick["B"]]
+def session_files(folder):
+    """Dataset CSVs of a session folder, in dataset order (from datasets.tsv)."""
+    index = os.path.join(folder, "datasets.tsv")
+    if not os.path.exists(index):
+        sys.exit(f"{folder}: no datasets.tsv (is this a session folder?)")
+    files = []
+    with open(index, newline="") as f:
+        for row in csv.DictReader(f, delimiter="\t"):
+            p = os.path.join(folder, row["file"])
+            if os.path.exists(p):
+                files.append((int(row["dataset"]), p))
+    if not files:
+        sys.exit(f"{folder}: no datasets recorded")
+    return [p for _, p in sorted(files)]
+
+
+def latest_session(root):
+    sessions = [d for d in glob.glob(os.path.join(root, "session-*")) if os.path.isdir(d)]
+    if not sessions:
+        sys.exit(f"{root}: no session-* folders (run tools/pull_logs.sh first)")
+    return max(sessions, key=lambda d: int(os.path.basename(d).split("_")[0].split("-")[1]))
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("files", nargs="*", help="recordings; the first is the reference")
-    ap.add_argument("--latest", metavar="DIR", help="use the newest *_A.csv and *_B.csv in DIR")
+    ap.add_argument("files", nargs="*", help="dataset CSVs; the first is the reference")
+    ap.add_argument("--session", metavar="DIR", help="every dataset of one session folder")
+    ap.add_argument("--latest-session", metavar="ROOT", help="the newest session-* folder under ROOT")
+    ap.add_argument("--ref", type=int, help="reference dataset number (default: the first)")
     ap.add_argument("--skip", type=float, default=0, help="drop the first N seconds of each recording (settling)")
     ap.add_argument("--out", help="output folder (default analysis/out/<timestamp>)")
     ap.add_argument("--no-plots", action="store_true")
     args = ap.parse_args()
 
-    files = latest_pair(args.latest) if args.latest else args.files
+    session = args.session or (latest_session(args.latest_session) if args.latest_session else None)
+    files = session_files(session) if session else args.files
     if len(files) < 2:
-        ap.error("give at least two recordings, or --latest DIR")
+        if session:
+            sys.exit(f"{session}: only {len(files)} dataset, need two to compare (pick another with --session)")
+        ap.error("need at least two datasets (files, --session DIR or --latest-session ROOT)")
     out = args.out or os.path.join(os.path.dirname(os.path.abspath(__file__)), "out", time.strftime("%Y%m%d-%H%M%S"))
     os.makedirs(out, exist_ok=True)
 
@@ -136,45 +156,52 @@ def main():
         cols, nsat = clean(cols)
         meta["saturated_dropped"] = nsat
         data.append((meta, cols))
+    if args.ref is not None:
+        pick = [i for i, (m, _) in enumerate(data) if m.get("dataset") == str(args.ref)]
+        if not pick:
+            sys.exit(f"--ref {args.ref}: no such dataset")
+        data.insert(0, data.pop(pick[0]))   # reference first
 
     lines = ["# Filter comparison", ""]
-    lines.append("| file | label | note | samples | saturated dropped | gain | integration ms |")
-    lines.append("|---|---|---|---|---|---|---|")
+    if session:
+        lines += [f"Session `{os.path.basename(os.path.normpath(session))}`", ""]
+    lines.append("| dataset | file | samples | saturated dropped | gain | integration ms |")
+    lines.append("|---|---|---|---|---|---|")
     for meta, cols in data:
         gains = sorted(set(int(g) for g in cols["gain"])) if len(cols["gain"]) else []
         atimes = sorted(set(float(a) for a in cols["atime_ms"])) if len(cols["atime_ms"]) else []
-        lines.append(f"| {meta['file']} | {meta['label']} | {meta.get('note', '')} | {len(cols['c_n'])} | "
+        lines.append(f"| {meta['name']} | {meta['file']} | {len(cols['c_n'])} | "
                      f"{meta['saturated_dropped']} | {','.join(map(str, gains))} | {','.join(map(str, atimes))} |")
     lines.append("")
 
     # per-file channel statistics
     with open(os.path.join(out, "summary.csv"), "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["file", "label", "channel", "n", "mean", "std", "sem", "median", "p5", "p95", "cv"])
-        lines += ["## Channels (counts per ms·gain)", "", "| label | channel | mean | std | CV | median |", "|---|---|---|---|---|---|"]
+        w.writerow(["file", "dataset", "label", "channel", "n", "mean", "std", "sem", "median", "p5", "p95", "cv"])
+        lines += ["## Channels (counts per ms·gain)", "", "| dataset | channel | mean | std | CV | median |", "|---|---|---|---|---|---|"]
         for meta, cols in data:
             for ch in CHANNELS + ["lux"]:
                 s = stats(cols[ch])
-                w.writerow([meta["file"], meta["label"], ch, s["n"]] + [f"{s[k]:.6g}" for k in ("mean", "std", "sem", "median", "p5", "p95", "cv")])
-                lines.append(f"| {meta['label']} | {CH_NAME.get(ch, ch)} | {s['mean']:.4g} | {s['std']:.3g} | {100 * s['cv']:.2f}% | {s['median']:.4g} |")
+                w.writerow([meta["file"], meta.get("dataset", ""), meta["label"], ch, s["n"]] + [f"{s[k]:.6g}" for k in ("mean", "std", "sem", "median", "p5", "p95", "cv")])
+                lines.append(f"| {meta['name']} | {CH_NAME.get(ch, ch)} | {s['mean']:.4g} | {s['std']:.3g} | {100 * s['cv']:.2f}% | {s['median']:.4g} |")
     lines.append("")
 
     # transmission vs the reference
     ref_meta, ref = data[0]
     with open(os.path.join(out, "ratios.csv"), "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["file", "label", "reference", "channel", "ratio", "ci95_lo", "ci95_hi", "welch_t"])
-        lines += [f"## Transmission vs {ref_meta['label']} ({ref_meta['file']})", "",
-                  "| label | channel | ratio | 95% CI | Welch t |", "|---|---|---|---|---|"]
+        w.writerow(["file", "dataset", "label", "reference", "channel", "ratio", "ci95_lo", "ci95_hi", "welch_t"])
+        lines += [f"## Transmission vs {ref_meta['name']} ({ref_meta['file']})", "",
+                  "| dataset | channel | ratio | 95% CI | Welch t |", "|---|---|---|---|---|"]
         for meta, cols in data[1:]:
             for ch in CHANNELS + ["lux"]:
                 r = ratio(ref[ch], cols[ch])
-                w.writerow([meta["file"], meta["label"], ref_meta["label"], ch] + [f"{r[k]:.6g}" for k in ("ratio", "lo", "hi", "welch_t")])
-                lines.append(f"| {meta['label']} | {CH_NAME.get(ch, ch)} | {100 * r['ratio']:.2f}% | "
+                w.writerow([meta["file"], meta.get("dataset", ""), meta["label"], ref_meta["name"], ch] + [f"{r[k]:.6g}" for k in ("ratio", "lo", "hi", "welch_t")])
+                lines.append(f"| {meta['name']} | {CH_NAME.get(ch, ch)} | {100 * r['ratio']:.2f}% | "
                              f"{100 * r['lo']:.2f}–{100 * r['hi']:.2f}% | {r['welch_t']:.1f} |")
     lines += ["", "Ratios assume the light source was the same for both recordings. A CV of more than a "
-              "few percent within one recording means the light was drifting: re-record, or alternate "
-              "A, B, A and compare the two A runs.", ""]
+              "few percent within one recording means the light was drifting: re-record, or repeat the "
+              "reference at the end of the session and compare the two runs.", ""]
 
     report = "\n".join(lines)
     with open(os.path.join(out, "report.md"), "w") as f:
@@ -202,7 +229,7 @@ def plots(data, out):
     for i, (meta, cols) in enumerate(data):
         edges, counts = log_hist(cols["lux"])
         frac = counts / max(counts.sum(), 1)
-        ax.stairs(frac, edges, label=f"{meta['label']} (n={counts.sum()})", color=colors[i % len(colors)], linewidth=2)
+        ax.stairs(frac, edges, label=f"{meta['name']} (n={counts.sum()})", color=colors[i % len(colors)], linewidth=2)
     ax.set_xscale("log")
     nz = [cols["lux"][cols["lux"] > 0] for _, cols in data]
     allv = np.concatenate(nz) if any(len(v) for v in nz) else np.array([1.0])
@@ -231,7 +258,7 @@ def plots(data, out):
         patch.set_alpha(0.5)
     ax1.set_xticks([t[0] for t in ticks], [t[1] for t in ticks])
     ax1.set_ylabel("counts per ms·gain")
-    ax1.set_title("Channel distributions: " + ", ".join(m["label"] for m, _ in data))
+    ax1.set_title("Channel distributions (colours as in the histogram)")
     ax1.grid(alpha=0.3, axis="y")
 
     ref = data[0][1]
@@ -241,13 +268,15 @@ def plots(data, out):
         x = np.arange(len(CHANNELS)) + fi * width
         r = np.array([v["ratio"] for v in rs]) * 100
         err = np.array([(v["hi"] - v["lo"]) / 2 for v in rs]) * 100
-        ax2.bar(x, r, width, yerr=err, capsize=3, label=meta["label"],
+        ax2.bar(x, r, width, yerr=err, capsize=3, label=meta["name"],
                 color=[ch_colors[ch] for ch in CHANNELS], alpha=0.75, edgecolor=colors[(fi + 1) % len(colors)], linewidth=2)
         for xi, ri in zip(x, r):
             ax2.text(xi, ri + 1, f"{ri:.1f}%", ha="center", fontsize=9)
     ax2.axhline(100, color="#6b7280", linestyle="--", linewidth=1)
     ax2.set_xticks(np.arange(len(CHANNELS)) + width * (len(data) - 2) / 2, [CH_NAME[c] for c in CHANNELS])
-    ax2.set_ylabel(f"transmission vs {data[0][0]['label']} (%)")
+    ax2.set_ylabel(f"transmission vs {data[0][0]['name']} (%)")
+    if len(data) > 2:
+        ax2.legend(fontsize=8)
     ax2.set_title("Relative transmission (95% CI)")
     ax2.grid(alpha=0.3, axis="y")
     fig.tight_layout()
@@ -257,7 +286,7 @@ def plots(data, out):
     # time series
     fig, ax = plt.subplots(figsize=(9, 3.5))
     for i, (meta, cols) in enumerate(data):
-        ax.plot(cols["t_rel_s"], cols["lux"], label=meta["label"], color=colors[i % len(colors)], linewidth=1)
+        ax.plot(cols["t_rel_s"], cols["lux"], label=meta["name"], color=colors[i % len(colors)], linewidth=1)
     ax.set_yscale("log")
     ax.set_xlabel("seconds into recording")
     ax.set_ylabel("lux")

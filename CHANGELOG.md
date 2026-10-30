@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-10-30 (later) — sessions and free-text labels
+
+- Recordings are now **datasets in sessions**. The label is free text typed on the page (e.g. "glasses
+  lens, not blue filter", up to 80 characters). Each press of Record starts a new numbered dataset with
+  that label, and the same label can be recorded any number of times.
+- **New session** button: starts the next `session-NNN_<time>/` folder. Earlier sessions are never
+  changed or deleted. Each session keeps a `datasets.tsv` index. At start-up the newest session is
+  resumed, with its datasets and histograms reloaded.
+- Page: the histogram overlays every dataset of the session (click to hide or show), a datasets table
+  with a selectable reference and C/R/G/B %, and a list of every session on the board with downloads
+  (per dataset, or a whole session as one CSV).
+- CSV gains `dataset` and `label` columns (labels quoted when they contain a comma). File format v2.
+- `compare_ab.py`: `--session DIR`, `--latest-session ROOT`, `--ref N`. `pull_logs.sh` copies session
+  folders.
+
 ## 2026-10-30 — first version
 
 - New project for a new Luckfox Pico Ultra on the factory Buildroot image, with a TCS34725 on header

@@ -7,10 +7,18 @@
  *   http thread  : web page and JSON API on :8081,
  *                  one short-lived thread per request.
  *
- * Recordings are labelled (e.g. "A" and "B" for two lens filters) and go to
- * <logdir>/<YYYYmmdd-HHMMSS>_<label>.csv, with <...>_hist.csv written when
- * the recording stops. tools/pull_logs.sh copies them to the Mac and
- * analysis/compare_ab.py compares two of them.
+ * Data is organised as sessions of datasets. A session is a folder
+ *   <logdir>/session-NNN_<YYYYmmdd-HHMMSS>/
+ * and every press of Record on the page starts a new dataset in it, labelled
+ * with free text ("glasses lens, not blue filter"):
+ *   NN_<label-slug>.csv        one row per sample
+ *   NN_<label-slug>_hist.csv   log lux histogram, written when it stops
+ *   datasets.tsv               index: number, file, label, samples, means
+ * New session starts the next folder; nothing is ever deleted or overwritten.
+ * At start-up the newest session is resumed (its datasets reloaded from
+ * datasets.tsv and the _hist.csv files), so a reboot loses nothing.
+ * tools/pull_logs.sh copies everything to the Mac; analysis/compare_ab.py
+ * compares the datasets of a session.
  *
  * Build: tools/build.sh (board, static, uclibc) or `make` (host, --sim only).
  */
@@ -37,16 +45,16 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 
-#define VERSION "1"
+#define VERSION "2"
 #ifndef EREMOTEIO          /* Linux only; lets the --sim build compile on macOS */
 #define EREMOTEIO EIO
 #endif
 #ifndef SOCK_CLOEXEC
 #define SOCK_CLOEXEC 0
 #endif
-#define MAX_LABELS 8
-#define LABEL_MAX 32
-#define NOTE_MAX 120
+#define MAX_DATASETS 99    /* per session; New session for more */
+#define LABEL_MAX 80       /* bytes of free text */
+#define SLUG_MAX 40
 
 /* ---- options ----------------------------------------------------------- */
 static const char *opt_i2c = "/dev/i2c-2";
@@ -58,11 +66,14 @@ static int opt_sim = 0;
 
 /* ---- shared state (S.mu guards everything below it) -------------------- */
 typedef struct {
-    char label[LABEL_MAX + 1];
+    int idx;                         /* 1-based number within the session */
+    char label[LABEL_MAX + 1];       /* free text, control characters removed */
+    char file[96];                   /* NN_<slug>.csv */
+    char started[24];                /* UTC, ISO 8601 */
     hist_t h;
-    double cn_sum, rn_sum, gn_sum, bn_sum;   /* for on-page mean channel values */
-    long used;                               /* LRU stamp */
-} label_hist;
+    double cn_sum, rn_sum, gn_sum, bn_sum, lux_sum;
+    long sat;
+} dataset;
 
 static struct {
     pthread_mutex_t mu;
@@ -80,21 +91,18 @@ static struct {
     long seq;
 
     hist_t live;        /* since start / last reset */
-    label_hist labels[MAX_LABELS];
-    long label_clock;
+
+    char session[64];   /* folder name, session-NNN_... */
+    char session_dir[512];
+    dataset ds[MAX_DATASETS];
+    int nds;
 
     FILE *rec;          /* open recording, or NULL */
-    char rec_path[512];
-    char rec_name[256];
-    char rec_label[LABEL_MAX + 1];
-    char rec_note[NOTE_MAX + 1];
+    int rec_ds;         /* index into ds[] while recording */
     double rec_t0;      /* monotonic seconds at start */
     double rec_duration;/* seconds, 0 = until stopped */
-    long rec_n;
-    long rec_sat;
     double rec_last_sync;
-    char last_name[256];/* last finished recording */
-} S = {.mu = PTHREAD_MUTEX_INITIALIZER, .atime_req = 100.8, .gain_req = 4};
+} S = {.mu = PTHREAD_MUTEX_INITIALIZER, .atime_req = 100.8, .gain_req = 4, .rec_ds = -1};
 
 static volatile sig_atomic_t quit;
 
@@ -112,86 +120,6 @@ static double real_now(void)
     return ts.tv_sec + ts.tv_nsec * 1e-9;
 }
 
-/* Keep labels and notes safe for file names, CSV and JSON. */
-static void sanitize(char *dst, const char *src, size_t max, int for_filename)
-{
-    size_t j = 0;
-    for (size_t i = 0; src[i] && j < max; i++) {
-        unsigned char ch = (unsigned char)src[i];
-        if (isalnum(ch) || ch == '-' || ch == '_' || ch == '.')
-            dst[j++] = (char)ch;
-        else if (!for_filename && (ch == ' ' || ch == '/' || ch == ':' || ch == '+' || ch == '%'))
-            dst[j++] = (char)ch;
-        else if (for_filename && ch == ' ')
-            dst[j++] = '_';
-    }
-    dst[j] = 0;
-    if (for_filename && dst[0] == '.') dst[0] = '_';
-}
-
-/* ---- label histograms --------------------------------------------------- */
-
-static label_hist *label_slot(const char *label, int reset)
-{
-    label_hist *free_slot = NULL, *oldest = &S.labels[0];
-    for (int i = 0; i < MAX_LABELS; i++) {
-        label_hist *l = &S.labels[i];
-        if (l->label[0] && strcmp(l->label, label) == 0) {
-            if (reset) {
-                hist_reset(&l->h);
-                l->cn_sum = l->rn_sum = l->gn_sum = l->bn_sum = 0;
-            }
-            l->used = ++S.label_clock;
-            return l;
-        }
-        if (!l->label[0] && !free_slot) free_slot = l;
-        if (l->used < oldest->used) oldest = l;
-    }
-    label_hist *l = free_slot ? free_slot : oldest;
-    memset(l, 0, sizeof *l);
-    snprintf(l->label, sizeof l->label, "%s", label);
-    l->used = ++S.label_clock;
-    return l;
-}
-
-static label_hist *label_find(const char *label)
-{
-    for (int i = 0; i < MAX_LABELS; i++)
-        if (S.labels[i].label[0] && strcmp(S.labels[i].label, label) == 0) return &S.labels[i];
-    return NULL;
-}
-
-/* ---- recording (call with S.mu held) ------------------------------------ */
-
-static void rec_stop_locked(void)
-{
-    if (!S.rec) return;
-    fflush(S.rec);
-    fsync(fileno(S.rec));
-    fclose(S.rec);
-    S.rec = NULL;
-
-    /* the histogram of this recording, next to it */
-    label_hist *l = label_find(S.rec_label);
-    char hp[600];
-    size_t n = strlen(S.rec_path);
-    snprintf(hp, sizeof hp, "%.*s_hist.csv", (int)(n > 4 ? n - 4 : n), S.rec_path);
-    FILE *f = fopen(hp, "w");
-    if (f && l) {
-        fprintf(f, "# tcs_logger %s histogram of lux, %d bins per decade\n", VERSION, HIST_PER_DECADE);
-        fprintf(f, "# recording=%s\n# label=%s\n# samples=%ld\n", S.rec_name, S.rec_label, l->h.n);
-        fprintf(f, "lo_lux,hi_lux,count\n");
-        fprintf(f, "0,%g,%ld\n", hist_edge(0), l->h.under);
-        for (int i = 0; i < HIST_BINS; i++)
-            fprintf(f, "%g,%g,%ld\n", hist_edge(i), hist_edge(i + 1), l->h.bin[i]);
-        fprintf(f, "%g,inf,%ld\n", hist_edge(HIST_BINS), l->h.over);
-    }
-    if (f) { fflush(f); fsync(fileno(f)); fclose(f); }
-    snprintf(S.last_name, sizeof S.last_name, "%s", S.rec_name);
-    fprintf(stderr, "tcs_logger: stopped %s (%ld samples, %ld saturated)\n", S.rec_name, S.rec_n, S.rec_sat);
-    if (S.dev.sim) tcs_sim_set_filter(1, 1, 1);
-}
-
 static void mkdir_p(const char *dir)
 {
     char p[512];
@@ -201,51 +129,325 @@ static void mkdir_p(const char *dir)
     mkdir(p, 0755);
 }
 
-static int rec_start_locked(const char *label_in, const char *note_in, double duration, char *err, size_t errlen)
-{
-    char label[LABEL_MAX + 1], note[NOTE_MAX + 1];
-    sanitize(label, label_in, LABEL_MAX, 1);
-    sanitize(note, note_in, NOTE_MAX, 0);
-    if (!label[0]) snprintf(label, sizeof label, "X");
+/* ---- text helpers ------------------------------------------------------- */
 
+/* Free-text label: printable characters (UTF-8 kept), tabs/newlines and other
+ * control characters dropped, trimmed, at most `max` bytes without cutting a
+ * UTF-8 character in half. */
+static void clean_label(char *dst, const char *src, size_t max)
+{
+    size_t j = 0;
+    while (*src == ' ') src++;
+    for (; *src && j < max; src++) {
+        unsigned char ch = (unsigned char)*src;
+        if (ch >= 0x20 && ch != 0x7f) dst[j++] = (char)ch;
+    }
+    while (j > 0 && ((unsigned char)dst[j - 1] & 0xC0) == 0x80 && *src) j--;   /* partial UTF-8 tail */
+    if (j > 0 && ((unsigned char)dst[j - 1] & 0xC0) == 0xC0 && *src) j--;
+    while (j > 0 && dst[j - 1] == ' ') j--;
+    dst[j] = 0;
+}
+
+/* File-name form of a label: "Glasses lens, not blue!" -> "glasses-lens-not-blue" */
+static void slugify(char *dst, const char *src, size_t max)
+{
+    size_t j = 0;
+    int dash = 0;
+    for (; *src && j < max; src++) {
+        unsigned char ch = (unsigned char)*src;
+        if (isalnum(ch)) {
+            if (dash && j) dst[j++] = '-';
+            if (j < max) dst[j++] = (char)tolower(ch);
+            dash = 0;
+        } else {
+            dash = 1;
+        }
+    }
+    dst[j] = 0;
+    if (!j) snprintf(dst, max + 1, "data");
+}
+
+typedef struct { char *p; size_t n, cap; } sbuf;
+
+static void sb_printf(sbuf *b, const char *fmt, ...)
+{
+    for (;;) {
+        va_list ap;
+        va_start(ap, fmt);
+        int k = vsnprintf(b->p ? b->p + b->n : NULL, b->p ? b->cap - b->n : 0, fmt, ap);
+        va_end(ap);
+        if (k < 0) return;
+        if (b->p && b->n + (size_t)k < b->cap) { b->n += (size_t)k; return; }
+        size_t cap = b->cap ? b->cap * 2 : 4096;
+        while (cap < b->n + (size_t)k + 1) cap *= 2;
+        char *np = realloc(b->p, cap);
+        if (!np) return;
+        b->p = np;
+        b->cap = cap;
+    }
+}
+
+/* JSON string literal, quotes included */
+static void sb_json(sbuf *b, const char *s)
+{
+    sb_printf(b, "\"");
+    for (; *s; s++) {
+        unsigned char ch = (unsigned char)*s;
+        if (ch == '"' || ch == '\\') sb_printf(b, "\\%c", ch);
+        else if (ch < 0x20) sb_printf(b, "\\u%04x", ch);
+        else sb_printf(b, "%c", ch);
+    }
+    sb_printf(b, "\"");
+}
+
+/* CSV field: quoted (with doubled quotes) when it holds , " or a space at an end */
+static void csv_field(FILE *f, const char *s)
+{
+    if (!strpbrk(s, ",\"") && s[0] != ' ') { fputs(s, f); return; }
+    fputc('"', f);
+    for (; *s; s++) {
+        if (*s == '"') fputc('"', f);
+        fputc(*s, f);
+    }
+    fputc('"', f);
+}
+
+/* ---- sessions and datasets (call with S.mu held) ------------------------ */
+
+static int session_number(const char *name)
+{
+    int n;
+    return sscanf(name, "session-%d_", &n) == 1 ? n : -1;
+}
+
+/* Highest-numbered session folder in logdir, or 0 if none. */
+static int latest_session(char *name, size_t len)
+{
+    int best = 0;
+    DIR *d = opendir(opt_logdir);
+    if (!d) return 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        int n = session_number(e->d_name);
+        if (n > best) { best = n; snprintf(name, len, "%s", e->d_name); }
+    }
+    closedir(d);
+    return best;
+}
+
+static void hist_path(char *out, size_t len, const dataset *d)
+{
+    size_t n = strlen(d->file);
+    snprintf(out, len, "%s/%.*s_hist.csv", S.session_dir, (int)(n > 4 ? n - 4 : n), d->file);
+}
+
+/* datasets.tsv: rewritten (temp file + rename) on every start and stop. */
+static void index_write_locked(void)
+{
+    char p[600], tmp[620];
+    snprintf(p, sizeof p, "%s/datasets.tsv", S.session_dir);
+    snprintf(tmp, sizeof tmp, "%s.tmp", p);
+    FILE *f = fopen(tmp, "w");
+    if (!f) return;
+    fprintf(f, "dataset\tfile\tlabel\tstarted_utc\tsamples\tsaturated\tc_n\tr_n\tg_n\tb_n\tlux\n");
+    for (int i = 0; i < S.nds; i++) {
+        dataset *d = &S.ds[i];
+        double n = d->h.n ? (double)d->h.n : 1;
+        fprintf(f, "%d\t%s\t%s\t%s\t%ld\t%ld\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\n", d->idx, d->file, d->label,
+                d->started, d->h.n, d->sat, d->cn_sum / n, d->rn_sum / n, d->gn_sum / n, d->bn_sum / n, d->lux_sum / n);
+    }
+    fflush(f);
+    fsync(fileno(f));
+    fclose(f);
+    rename(tmp, p);
+}
+
+static void load_hist(dataset *d)
+{
+    char p[700], line[160];
+    hist_path(p, sizeof p, d);
+    FILE *f = fopen(p, "r");
+    if (!f) return;
+    int bin = -1;   /* first data row is the under-range row */
+    while (fgets(line, sizeof line, f)) {
+        double lo, hi;
+        long c;
+        if (line[0] == '#' || !isdigit((unsigned char)line[0])) continue;
+        if (sscanf(line, "%lf,%lf,%ld", &lo, &hi, &c) != 3) continue;
+        if (isinf(hi)) d->h.over = c;   /* last row: lo,inf,count */
+        else if (bin < 0) d->h.under = c;
+        else if (bin < HIST_BINS) d->h.bin[bin] = c;
+        bin++;
+    }
+    fclose(f);
+}
+
+static void session_load_locked(const char *name)
+{
+    snprintf(S.session, sizeof S.session, "%s", name);
+    snprintf(S.session_dir, sizeof S.session_dir, "%s/%s", opt_logdir, name);
+    S.nds = 0;
+    char p[600], line[1024];
+    snprintf(p, sizeof p, "%s/datasets.tsv", S.session_dir);
+    FILE *f = fopen(p, "r");
+    if (!f) return;
+    fgets(line, sizeof line, f);   /* header */
+    while (S.nds < MAX_DATASETS && fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *fld[11] = {0};
+        int k = 0;
+        for (char *s = line; k < 11; k++) {
+            fld[k] = s;
+            char *t = strchr(s, '\t');
+            if (!t) { k++; break; }
+            *t = 0;
+            s = t + 1;
+        }
+        if (k < 11) continue;
+        dataset *d = &S.ds[S.nds];
+        memset(d, 0, sizeof *d);
+        d->idx = atoi(fld[0]);
+        snprintf(d->file, sizeof d->file, "%s", fld[1]);
+        snprintf(d->label, sizeof d->label, "%s", fld[2]);
+        snprintf(d->started, sizeof d->started, "%s", fld[3]);
+        d->sat = atol(fld[5]);
+        load_hist(d);
+        double n = (double)d->h.n;
+        /* the histogram file has the sample count only via its bins */
+        if (!d->h.n) {
+            for (int i = 0; i < HIST_BINS; i++) d->h.n += d->h.bin[i];
+            d->h.n += d->h.under + d->h.over;
+            n = (double)d->h.n;
+        }
+        d->cn_sum = atof(fld[6]) * n; d->rn_sum = atof(fld[7]) * n;
+        d->gn_sum = atof(fld[8]) * n; d->bn_sum = atof(fld[9]) * n; d->lux_sum = atof(fld[10]) * n;
+        S.nds++;
+    }
+    fclose(f);
+    fprintf(stderr, "tcs_logger: session %s (%d datasets)\n", S.session, S.nds);
+}
+
+static void rec_stop_locked(void);
+
+static int session_new_locked(char *err, size_t errlen)
+{
     rec_stop_locked();
     mkdir_p(opt_logdir);
-
+    char last[256] = "";
+    int n = latest_session(last, sizeof last) + 1;
     time_t now = time(NULL);
     struct tm tm;
     localtime_r(&now, &tm);
-    char stamp[32], iso[40];
+    char stamp[32], name[64];
     strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tm);
-    gmtime_r(&now, &tm);
-    strftime(iso, sizeof iso, "%Y-%m-%dT%H:%M:%SZ", &tm);
-
-    snprintf(S.rec_name, sizeof S.rec_name, "%s_%s.csv", stamp, label);
-    snprintf(S.rec_path, sizeof S.rec_path, "%s/%s", opt_logdir, S.rec_name);
-    S.rec = fopen(S.rec_path, "wx");   /* never overwrite an earlier file */
-    if (!S.rec) {
-        snprintf(err, errlen, "cannot create %s: %s", S.rec_path, strerror(errno));
+    snprintf(name, sizeof name, "session-%03d_%s", n, stamp);
+    char dir[512];
+    snprintf(dir, sizeof dir, "%s/%s", opt_logdir, name);
+    if (mkdir(dir, 0755) < 0) {
+        snprintf(err, errlen, "cannot create %s: %s", dir, strerror(errno));
         return -1;
     }
-    snprintf(S.rec_label, sizeof S.rec_label, "%s", label);
-    snprintf(S.rec_note, sizeof S.rec_note, "%s", note);
+    session_load_locked(name);   /* empty */
+    index_write_locked();
+    fprintf(stderr, "tcs_logger: new session %s\n", name);
+    return 0;
+}
+
+static void rec_stop_locked(void)
+{
+    if (!S.rec) return;
+    fflush(S.rec);
+    fsync(fileno(S.rec));
+    fclose(S.rec);
+    S.rec = NULL;
+
+    dataset *d = &S.ds[S.rec_ds];
+    char hp[700];
+    hist_path(hp, sizeof hp, d);
+    FILE *f = fopen(hp, "w");
+    if (f) {
+        fprintf(f, "# tcs_logger %s histogram of lux, %d bins per decade\n", VERSION, HIST_PER_DECADE);
+        fprintf(f, "# session=%s\n# dataset=%d\n# label=%s\n# samples=%ld\n", S.session, d->idx, d->label, d->h.n);
+        fprintf(f, "lo_lux,hi_lux,count\n");
+        fprintf(f, "0,%g,%ld\n", hist_edge(0), d->h.under);
+        for (int i = 0; i < HIST_BINS; i++)
+            fprintf(f, "%g,%g,%ld\n", hist_edge(i), hist_edge(i + 1), d->h.bin[i]);
+        fprintf(f, "%g,inf,%ld\n", hist_edge(HIST_BINS), d->h.over);
+        fflush(f);
+        fsync(fileno(f));
+        fclose(f);
+    }
+    index_write_locked();
+    fprintf(stderr, "tcs_logger: stopped %s/%s (%ld samples, %ld saturated)\n", S.session, d->file, d->h.n, d->sat);
+    S.rec_ds = -1;
+    if (S.dev.sim) tcs_sim_set_filter(1, 1, 1);
+}
+
+/* Simulation only: a repeatable "filter" per label, so datasets differ.
+ * Labels that say there is no filter get none. */
+static void sim_filter_for(const char *label)
+{
+    char low[LABEL_MAX + 1];
+    size_t i;
+    for (i = 0; label[i] && i < LABEL_MAX; i++) low[i] = (char)tolower((unsigned char)label[i]);
+    low[i] = 0;
+    if (!low[0] || strstr(low, "no filter") || strstr(low, "none") || strstr(low, "open") || strstr(low, "bare")) {
+        tcs_sim_set_filter(1, 1, 1);
+        return;
+    }
+    unsigned h = 2166136261u;
+    for (const char *s = low; *s; s++) h = (h ^ (unsigned char)*s) * 16777619u;
+    double base = 0.5 + 0.4 * ((h & 0xff) / 255.0);
+    double tilt = 0.6 * (((h >> 8) & 0xff) / 255.0);   /* how much more blue than red it cuts */
+    if (strstr(low, "blue")) tilt = 0.75;
+    tcs_sim_set_filter(base, base * (1 - tilt / 2), base * (1 - tilt));
+}
+
+static int rec_start_locked(const char *label_in, double duration, char *err, size_t errlen)
+{
+    char label[LABEL_MAX + 1], slug[SLUG_MAX + 1];
+    clean_label(label, label_in, LABEL_MAX);
+    if (!label[0]) snprintf(label, sizeof label, "unlabelled");
+    slugify(slug, label, SLUG_MAX);
+
+    rec_stop_locked();
+    if (S.nds >= MAX_DATASETS) {
+        snprintf(err, errlen, "session full (%d datasets): start a new session", MAX_DATASETS);
+        return -1;
+    }
+    mkdir_p(S.session_dir);
+
+    dataset *d = &S.ds[S.nds];
+    memset(d, 0, sizeof *d);
+    d->idx = S.nds ? S.ds[S.nds - 1].idx + 1 : 1;
+    snprintf(d->label, sizeof d->label, "%s", label);
+    snprintf(d->file, sizeof d->file, "%02d_%s.csv", d->idx, slug);
+    time_t now = time(NULL);
+    struct tm tm;
+    gmtime_r(&now, &tm);
+    strftime(d->started, sizeof d->started, "%Y-%m-%dT%H:%M:%SZ", &tm);
+
+    char path[700];
+    snprintf(path, sizeof path, "%s/%s", S.session_dir, d->file);
+    S.rec = fopen(path, "wx");   /* never overwrite an earlier file */
+    if (!S.rec) {
+        snprintf(err, errlen, "cannot create %s: %s", path, strerror(errno));
+        return -1;
+    }
+    S.rec_ds = S.nds++;
     S.rec_t0 = mono_now();
     S.rec_last_sync = S.rec_t0;
     S.rec_duration = duration > 0 ? duration : 0;
-    S.rec_n = S.rec_sat = 0;
-    label_slot(label, 1);
 
-    fprintf(S.rec, "# tcs_logger %s\n# label=%s\n# note=%s\n# sensor_id=0x%02X%s\n# started_utc=%s\n"
-                   "# duration_s=%g\n# c_n..b_n are counts/(ms*gain); lux/cct by ams DN40 (open air)\n",
-            VERSION, label, note, S.dev.id, S.dev.sim ? " (simulated)" : "", iso, S.rec_duration);
-    fprintf(S.rec, "t_unix,t_rel_s,seq,label,atime_ms,gain,c,r,g,b,c_n,r_n,g_n,b_n,ir,lux,cct_k,saturated\n");
+    fprintf(S.rec, "# tcs_logger %s\n# session=%s\n# dataset=%d\n# label=%s\n# sensor_id=0x%02X%s\n"
+                   "# started_utc=%s\n# duration_s=%g\n# c_n..b_n are counts/(ms*gain); lux/cct by ams DN40 (open air)\n",
+            VERSION, S.session, d->idx, label, S.dev.id, S.dev.sim ? " (simulated)" : "", d->started, S.rec_duration);
+    fprintf(S.rec, "t_unix,t_rel_s,seq,dataset,label,atime_ms,gain,c,r,g,b,c_n,r_n,g_n,b_n,ir,lux,cct_k,saturated\n");
     fflush(S.rec);
+    index_write_locked();   /* listed even if the board loses power mid-recording */
 
-    /* simulation only: imitate a blue-cutting filter on any label "B" */
-    if (S.dev.sim) {
-        if (strcmp(label, "B") == 0) tcs_sim_set_filter(0.80, 0.65, 0.30);
-        else tcs_sim_set_filter(1, 1, 1);
-    }
-    fprintf(stderr, "tcs_logger: recording %s\n", S.rec_path);
+    if (S.dev.sim) sim_filter_for(label);
+    fprintf(stderr, "tcs_logger: recording %s\n", path);
     return 0;
 }
 
@@ -261,16 +463,17 @@ static void take_sample(tcs_sample *s, double t)
 
     if (S.rec) {
         double trel = mono_now() - S.rec_t0;
-        label_hist *l = label_slot(S.rec_label, 0);
-        hist_add(&l->h, s->lux);
-        l->cn_sum += s->cn; l->rn_sum += s->rn; l->gn_sum += s->gn; l->bn_sum += s->bn;
-        fprintf(S.rec, "%.3f,%.3f,%ld,%s,%.1f,%d,%u,%u,%u,%u,%.5f,%.5f,%.5f,%.5f,%.1f,%.3f,%.0f,%d\n",
-                t, trel, S.seq, S.rec_label, s->atime_ms, s->gain, s->c, s->r, s->g, s->b,
+        dataset *d = &S.ds[S.rec_ds];
+        hist_add(&d->h, s->lux);
+        d->cn_sum += s->cn; d->rn_sum += s->rn; d->gn_sum += s->gn; d->bn_sum += s->bn; d->lux_sum += s->lux;
+        d->sat += s->saturated;
+        fprintf(S.rec, "%.3f,%.3f,%ld,%d,", t, trel, S.seq, d->idx);
+        csv_field(S.rec, d->label);
+        fprintf(S.rec, ",%.1f,%d,%u,%u,%u,%u,%.5f,%.5f,%.5f,%.5f,%.1f,%.3f,%.0f,%d\n",
+                s->atime_ms, s->gain, s->c, s->r, s->g, s->b,
                 s->cn, s->rn, s->gn, s->bn, s->ir, s->lux, s->cct, s->saturated);
         fflush(S.rec);
-        S.rec_n++;
-        S.rec_sat += s->saturated;
-        if (trel - (S.rec_last_sync - S.rec_t0) > 5) {   /* bound loss on power cut */
+        if (mono_now() - S.rec_last_sync > 5) {   /* bound loss on power cut */
             fsync(fileno(S.rec));
             S.rec_last_sync = mono_now();
         }
@@ -306,8 +509,8 @@ static int sensor_bringup(void)
         S.sensor_ok = 1;
         S.err[0] = 0;
         pthread_mutex_unlock(&S.mu);
-        fprintf(stderr, "tcs_logger: sensor id 0x%02X on %s%s, %.1f ms, %dx\n", d.id,
-                opt_sim ? "simulation" : opt_i2c, "", tcs_atime_ms(&d), d.gain);
+        fprintf(stderr, "tcs_logger: sensor id 0x%02X on %s, %.1f ms, %dx\n", d.id,
+                opt_sim ? "simulation" : opt_i2c, tcs_atime_ms(&d), d.gain);
         return 0;
     }
     int e = errno;
@@ -387,26 +590,6 @@ static void sample_loop(void)
 
 /* ---- HTTP --------------------------------------------------------------- */
 
-typedef struct { char *p; size_t n, cap; } sbuf;
-
-static void sb_printf(sbuf *b, const char *fmt, ...)
-{
-    for (;;) {
-        va_list ap;
-        va_start(ap, fmt);
-        int k = vsnprintf(b->p ? b->p + b->n : NULL, b->p ? b->cap - b->n : 0, fmt, ap);
-        va_end(ap);
-        if (k < 0) return;
-        if (b->p && b->n + (size_t)k < b->cap) { b->n += (size_t)k; return; }
-        size_t cap = b->cap ? b->cap * 2 : 4096;
-        while (cap < b->n + (size_t)k + 1) cap *= 2;
-        char *np = realloc(b->p, cap);
-        if (!np) return;
-        b->p = np;
-        b->cap = cap;
-    }
-}
-
 static int write_all(int fd, const void *buf, size_t n)
 {
     const char *p = buf;
@@ -437,9 +620,12 @@ static void respond_json(int fd, sbuf *b)
 
 static void respond_err(int fd, int code, const char *msg)
 {
-    char b[300];
-    int k = snprintf(b, sizeof b, "{\"ok\":0,\"error\":\"%s\"}", msg);
-    respond(fd, code, "application/json", b, (size_t)k, NULL);
+    sbuf b = {0};
+    sb_printf(&b, "{\"ok\":0,\"error\":");
+    sb_json(&b, msg);
+    sb_printf(&b, "}");
+    respond(fd, code, "application/json", b.p, b.n, NULL);
+    free(b.p);
 }
 
 static int hexval(int c)
@@ -485,43 +671,58 @@ static void api_live(int fd)
     sbuf b = {0};
     pthread_mutex_lock(&S.mu);
     const tcs_sample *s = &S.last;
-    sb_printf(&b, "{\"ok\":%d,\"sim\":%d,\"sensor_id\":\"0x%02X\",\"error\":\"%s\",\"seq\":%ld,\"t\":%.3f,"
+    sb_printf(&b, "{\"ok\":%d,\"sim\":%d,\"sensor_id\":\"0x%02X\",\"error\":", S.sensor_ok, opt_sim, S.dev.id);
+    sb_json(&b, S.err);
+    sb_printf(&b, ",\"seq\":%ld,\"t\":%.3f,"
                   "\"atime_ms\":%.1f,\"gain\":%d,\"atime_req\":%.1f,\"gain_req\":%d,\"autogain\":%d,"
                   "\"c\":%u,\"r\":%u,\"g\":%u,\"b\":%u,\"c_n\":%.5f,\"r_n\":%.5f,\"g_n\":%.5f,\"b_n\":%.5f,"
                   "\"ir\":%.1f,\"lux\":%.3f,\"cct\":%.0f,\"saturated\":%d,\"sat_level\":%u,",
-              S.sensor_ok, opt_sim, S.dev.id, S.err, S.seq, S.last_t, s->atime_ms, s->gain, S.atime_req,
+              S.seq, S.last_t, s->atime_ms, s->gain, S.atime_req,
               S.gain_req, S.autogain, s->c, s->r, s->g, s->b, s->cn, s->rn, s->gn, s->bn, s->ir, s->lux,
               s->cct, s->saturated, s->atime_ms > 0 ? tcs_saturation(s->atime_ms) : 0);
-    if (S.rec)
-        sb_printf(&b, "\"rec\":{\"active\":1,\"label\":\"%s\",\"note\":\"%s\",\"name\":\"%s\",\"n\":%ld,"
-                      "\"saturated\":%ld,\"elapsed\":%.1f,\"duration\":%g},",
-                  S.rec_label, S.rec_note, S.rec_name, S.rec_n, S.rec_sat, mono_now() - S.rec_t0, S.rec_duration);
-    else
-        sb_printf(&b, "\"rec\":{\"active\":0,\"last\":\"%s\"},", S.last_name);
+    sb_printf(&b, "\"session\":");
+    sb_json(&b, S.session);
+    sb_printf(&b, ",\"datasets\":%d,\"max_datasets\":%d,", S.nds, MAX_DATASETS);
+    if (S.rec) {
+        dataset *d = &S.ds[S.rec_ds];
+        sb_printf(&b, "\"rec\":{\"active\":1,\"dataset\":%d,\"label\":", d->idx);
+        sb_json(&b, d->label);
+        sb_printf(&b, ",\"file\":");
+        sb_json(&b, d->file);
+        sb_printf(&b, ",\"n\":%ld,\"saturated\":%ld,\"elapsed\":%.1f,\"duration\":%g},",
+                  d->h.n, d->sat, mono_now() - S.rec_t0, S.rec_duration);
+    } else {
+        sb_printf(&b, "\"rec\":{\"active\":0},");
+    }
     sb_printf(&b, "\"board_time\":%.3f}", real_now());
     pthread_mutex_unlock(&S.mu);
     respond_json(fd, &b);
     free(b.p);
 }
 
+/* Live histogram and every dataset of the current session. */
 static void api_hist(int fd)
 {
     sbuf b = {0};
     pthread_mutex_lock(&S.mu);
-    sb_printf(&b, "{\"log_min\":%d,\"per_decade\":%d,\"bins\":%d,\"live\":", HIST_LOG_MIN, HIST_PER_DECADE, HIST_BINS);
+    sb_printf(&b, "{\"log_min\":%d,\"per_decade\":%d,\"bins\":%d,\"session\":", HIST_LOG_MIN, HIST_PER_DECADE, HIST_BINS);
+    sb_json(&b, S.session);
+    sb_printf(&b, ",\"live\":");
     json_counts(&b, &S.live);
-    sb_printf(&b, ",\"labels\":[");
-    int first = 1;
-    for (int i = 0; i < MAX_LABELS; i++) {
-        label_hist *l = &S.labels[i];
-        if (!l->label[0]) continue;
-        double n = l->h.n ? (double)l->h.n : 1;
-        sb_printf(&b, "%s{\"label\":\"%s\",\"recording\":%d,\"used\":%ld,\"mean\":{\"c\":%.5f,\"r\":%.5f,\"g\":%.5f,\"b\":%.5f},\"hist\":",
-                  first ? "" : ",", l->label, S.rec && strcmp(S.rec_label, l->label) == 0, l->used,
-                  l->cn_sum / n, l->rn_sum / n, l->gn_sum / n, l->bn_sum / n);
-        json_counts(&b, &l->h);
+    sb_printf(&b, ",\"datasets\":[");
+    for (int i = 0; i < S.nds; i++) {
+        dataset *d = &S.ds[i];
+        double n = d->h.n ? (double)d->h.n : 1;
+        sb_printf(&b, "%s{\"dataset\":%d,\"label\":", i ? "," : "", d->idx);
+        sb_json(&b, d->label);
+        sb_printf(&b, ",\"file\":");
+        sb_json(&b, d->file);
+        sb_printf(&b, ",\"started\":\"%s\",\"recording\":%d,\"saturated\":%ld,"
+                      "\"mean\":{\"c\":%.5f,\"r\":%.5f,\"g\":%.5f,\"b\":%.5f,\"lux\":%.3f},\"hist\":",
+                  d->started, S.rec && S.rec_ds == i, d->sat,
+                  d->cn_sum / n, d->rn_sum / n, d->gn_sum / n, d->bn_sum / n, d->lux_sum / n);
+        json_counts(&b, &d->h);
         sb_printf(&b, "}");
-        first = 0;
     }
     sb_printf(&b, "]}");
     pthread_mutex_unlock(&S.mu);
@@ -529,33 +730,69 @@ static void api_hist(int fd)
     free(b.p);
 }
 
-static int name_cmp(const void *a, const void *b)
+static int name_desc(const void *a, const void *b)
 {
-    return strcmp(*(char *const *)b, *(char *const *)a);   /* newest first */
+    int na = session_number(*(char *const *)a), nb = session_number(*(char *const *)b);
+    return nb - na;   /* newest session first */
 }
 
-static void api_files(int fd)
+/* Every session on the board with its datasets, read from datasets.tsv. */
+static void api_sessions(int fd)
 {
     sbuf b = {0};
-    char *names[1024];
+    char *names[512];
     int n = 0;
     DIR *d = opendir(opt_logdir);
     if (d) {
         struct dirent *e;
-        while ((e = readdir(d)) && n < 1024) {
-            size_t l = strlen(e->d_name);
-            if (l > 4 && strcmp(e->d_name + l - 4, ".csv") == 0) names[n++] = strdup(e->d_name);
-        }
+        while ((e = readdir(d)) && n < 512)
+            if (session_number(e->d_name) > 0) names[n++] = strdup(e->d_name);
         closedir(d);
     }
-    qsort(names, (size_t)n, sizeof *names, name_cmp);
-    sb_printf(&b, "{\"dir\":\"%s\",\"files\":[", opt_logdir);
+    qsort(names, (size_t)n, sizeof *names, name_desc);
+    pthread_mutex_lock(&S.mu);
+    char current[64];
+    snprintf(current, sizeof current, "%s", S.session);
+    pthread_mutex_unlock(&S.mu);
+
+    sb_printf(&b, "{\"dir\":");
+    sb_json(&b, opt_logdir);
+    sb_printf(&b, ",\"current\":");
+    sb_json(&b, current);
+    sb_printf(&b, ",\"sessions\":[");
     for (int i = 0; i < n; i++) {
-        char p[600];
-        struct stat st;
-        snprintf(p, sizeof p, "%s/%s", opt_logdir, names[i]);
-        long sz = stat(p, &st) == 0 ? (long)st.st_size : -1;
-        sb_printf(&b, "%s{\"name\":\"%s\",\"size\":%ld}", i ? "," : "", names[i], sz);
+        sb_printf(&b, "%s{\"name\":", i ? "," : "");
+        sb_json(&b, names[i]);
+        sb_printf(&b, ",\"datasets\":[");
+        char p[700], line[1024];
+        snprintf(p, sizeof p, "%s/%s/datasets.tsv", opt_logdir, names[i]);
+        FILE *f = fopen(p, "r");
+        int k = 0;
+        if (f) {
+            fgets(line, sizeof line, f);
+            while (fgets(line, sizeof line, f)) {
+                line[strcspn(line, "\r\n")] = 0;
+                char *idx = line, *file = strchr(idx, '\t'), *label, *rest;
+                if (!file) continue;
+                *file++ = 0;
+                if (!(label = strchr(file, '\t'))) continue;
+                *label++ = 0;
+                if (!(rest = strchr(label, '\t'))) continue;
+                *rest++ = 0;
+                char *samples = strchr(rest, '\t');
+                struct stat st;
+                char fp[800];
+                snprintf(fp, sizeof fp, "%s/%s/%s", opt_logdir, names[i], file);
+                long sz = stat(fp, &st) == 0 ? (long)st.st_size : -1;
+                sb_printf(&b, "%s{\"dataset\":%d,\"file\":", k++ ? "," : "", atoi(idx));
+                sb_json(&b, file);
+                sb_printf(&b, ",\"label\":");
+                sb_json(&b, label);
+                sb_printf(&b, ",\"samples\":%ld,\"size\":%ld}", samples ? atol(samples + 1) : 0, sz);
+            }
+            fclose(f);
+        }
+        sb_printf(&b, "]}");
         free(names[i]);
     }
     sb_printf(&b, "]}");
@@ -565,12 +802,21 @@ static void api_files(int fd)
 
 static void api_start(int fd, const char *q)
 {
-    char label[64] = "A", note[200] = "", dur[32] = "0", err[700];
+    char label[256] = "", dur[32] = "0", err[800];
     qparam(q, "label", label, sizeof label);
-    qparam(q, "note", note, sizeof note);
     qparam(q, "seconds", dur, sizeof dur);
     pthread_mutex_lock(&S.mu);
-    int rc = rec_start_locked(label, note, atof(dur), err, sizeof err);
+    int rc = rec_start_locked(label, atof(dur), err, sizeof err);
+    pthread_mutex_unlock(&S.mu);
+    if (rc < 0) { respond_err(fd, 500, err); return; }
+    api_live(fd);
+}
+
+static void api_session_new(int fd)
+{
+    char err[700];
+    pthread_mutex_lock(&S.mu);
+    int rc = session_new_locked(err, sizeof err);
     pthread_mutex_unlock(&S.mu);
     if (rc < 0) { respond_err(fd, 500, err); return; }
     api_live(fd);
@@ -615,28 +861,70 @@ static void api_time(int fd, const char *q)
     api_live(fd);
 }
 
-static void send_file(int fd, const char *path, const char *ctype, const char *dispo_name)
+static void send_header(int fd, const char *ctype, long long len, const char *dispo_name)
 {
-    int f = open(path, O_RDONLY | O_CLOEXEC);
-    struct stat st;
-    if (f < 0 || fstat(f, &st) < 0) {
-        if (f >= 0) close(f);
-        respond_err(fd, 404, "not found");
-        return;
-    }
     char h[700];
-    int k = snprintf(h, sizeof h, "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %lld\r\n"
-                                  "Cache-Control: no-store\r\nConnection: close\r\n",
-                     ctype, (long long)st.st_size);
+    int k = snprintf(h, sizeof h, "HTTP/1.1 200 OK\r\nContent-Type: %s\r\n", ctype);
+    if (len >= 0) k += snprintf(h + k, sizeof h - (size_t)k, "Content-Length: %lld\r\n", len);
+    k += snprintf(h + k, sizeof h - (size_t)k, "Cache-Control: no-store\r\nConnection: close\r\n");
     if (dispo_name)
         k += snprintf(h + k, sizeof h - (size_t)k, "Content-Disposition: attachment; filename=\"%s\"\r\n", dispo_name);
     k += snprintf(h + k, sizeof h - (size_t)k, "\r\n");
     write_all(fd, h, (size_t)k);
+}
+
+static void send_file(int fd, const char *path, const char *ctype, const char *dispo_name)
+{
+    int f = open(path, O_RDONLY | O_CLOEXEC);
+    struct stat st;
+    if (f < 0 || fstat(f, &st) < 0 || !S_ISREG(st.st_mode)) {
+        if (f >= 0) close(f);
+        respond_err(fd, 404, "not found");
+        return;
+    }
+    send_header(fd, ctype, (long long)st.st_size, dispo_name);
     char buf[16384];
     ssize_t r;
     while ((r = read(f, buf, sizeof buf)) > 0)
         if (write_all(fd, buf, (size_t)r) < 0) break;
     close(f);
+}
+
+/* /files/<session>/all.csv: every dataset of a session as one CSV (one
+ * header; the dataset and label columns tell them apart). */
+static void send_session_all(int fd, const char *session)
+{
+    char p[700], line[1024];
+    snprintf(p, sizeof p, "%s/%s/datasets.tsv", opt_logdir, session);
+    FILE *idx = fopen(p, "r");
+    if (!idx) { respond_err(fd, 404, "no such session"); return; }
+    char dispo[160];
+    snprintf(dispo, sizeof dispo, "%.140s_all.csv", session);
+    send_header(fd, "text/csv", -1, dispo);   /* Connection: close ends the body */
+    int header_done = 0;
+    fgets(line, sizeof line, idx);
+    while (fgets(line, sizeof line, idx)) {
+        char *tab1 = strchr(line, '\t'), *tab2 = tab1 ? strchr(tab1 + 1, '\t') : NULL;
+        if (!tab2) continue;
+        *tab2 = 0;
+        char fp[900];
+        snprintf(fp, sizeof fp, "%s/%s/%s", opt_logdir, session, tab1 + 1);
+        FILE *f = fopen(fp, "r");
+        if (!f) continue;
+        char row[1024];
+        int seen_header = 0;
+        while (fgets(row, sizeof row, f)) {
+            if (row[0] == '#') continue;
+            if (!seen_header) {
+                seen_header = 1;
+                if (header_done) continue;
+                header_done = 1;
+            }
+            if (write_all(fd, row, strlen(row)) < 0) break;
+        }
+        fclose(f);
+    }
+    fclose(idx);
 }
 
 static int safe_name(const char *n)
@@ -677,24 +965,40 @@ static void *http_conn(void *arg)
 
     if (!strcmp(path, "/api/live")) api_live(fd);
     else if (!strcmp(path, "/api/hist")) api_hist(fd);
-    else if (!strcmp(path, "/api/files")) api_files(fd);
+    else if (!strcmp(path, "/api/sessions")) api_sessions(fd);
     else if (!strcmp(path, "/api/start")) api_start(fd, q);
     else if (!strcmp(path, "/api/stop")) {
         pthread_mutex_lock(&S.mu);
         rec_stop_locked();
         pthread_mutex_unlock(&S.mu);
         api_live(fd);
-    } else if (!strcmp(path, "/api/settings")) api_settings(fd, q);
+    } else if (!strcmp(path, "/api/session/new")) api_session_new(fd);
+    else if (!strcmp(path, "/api/settings")) api_settings(fd, q);
     else if (!strcmp(path, "/api/hist/reset")) {
         pthread_mutex_lock(&S.mu);
         hist_reset(&S.live);
         pthread_mutex_unlock(&S.mu);
         api_hist(fd);
     } else if (!strcmp(path, "/api/time")) api_time(fd, q);
-    else if (!strncmp(path, "/files/", 7) && safe_name(path + 7)) {
-        char p[600];
-        snprintf(p, sizeof p, "%s/%s", opt_logdir, path + 7);
-        send_file(fd, p, "text/csv", path + 7);
+    else if (!strncmp(path, "/files/", 7)) {
+        /* /files/<session>/<file> or /files/<session>/all.csv */
+        char sess[128] = "", file[128] = "";
+        const char *slash = strchr(path + 7, '/');
+        if (slash && (size_t)(slash - (path + 7)) < sizeof sess) {
+            memcpy(sess, path + 7, (size_t)(slash - (path + 7)));
+            snprintf(file, sizeof file, "%s", slash + 1);
+        }
+        if (session_number(sess) <= 0 || !safe_name(sess) || !safe_name(file)) {
+            respond_err(fd, 404, "not found");
+        } else if (!strcmp(file, "all.csv")) {
+            send_session_all(fd, sess);
+        } else {
+            char p[700], dispo[300];
+            snprintf(p, sizeof p, "%s/%s/%s", opt_logdir, sess, file);
+            snprintf(dispo, sizeof dispo, "%s_%s", sess, file);
+            send_file(fd, p, !strcmp(strrchr(file, '.') ? strrchr(file, '.') : "", ".tsv")
+                                 ? "text/tab-separated-values" : "text/csv", dispo);
+        }
     } else {
         const char *name = !strcmp(path, "/") ? "index.html" : path + 1;
         if (!safe_name(name)) {
@@ -755,11 +1059,11 @@ static void usage(const char *p)
 {
     fprintf(stderr,
             "usage: %s [options]\n"
-            "  --i2c DEV       I2C bus (default /dev/i2c-2: header pins 32 SCL / 33 SDA)\n"
+            "  --i2c DEV       I2C bus (default /dev/i2c-2: header I2C2_M0, GPIO1_A0 SCL / GPIO1_A1 SDA)\n"
             "  --addr N        sensor address (default 0x29)\n"
             "  --port N        HTTP port (default 8081)\n"
             "  --www DIR       web page directory (default /root/tcs_logger/www)\n"
-            "  --logdir DIR    recordings (default /userdata/tcs_logs)\n"
+            "  --logdir DIR    sessions (default /userdata/tcs_logs)\n"
             "  --atime MS      integration time, 2.4..614.4 ms (default 100.8)\n"
             "  --gain N        1, 4, 16 or 60 (default 4)\n"
             "  --autogain      step the gain to stay in range\n"
@@ -801,6 +1105,11 @@ int main(int argc, char **argv)
     S.dev.fd = -1;
     hist_reset(&S.live);
     mkdir_p(opt_logdir);
+
+    /* resume the newest session, or start the first one */
+    char last[256] = "", err[700];
+    if (latest_session(last, sizeof last) > 0) session_load_locked(last);
+    else if (session_new_locked(err, sizeof err) < 0) fprintf(stderr, "tcs_logger: %s\n", err);
 
     pthread_t ht;
     pthread_create(&ht, NULL, http_thread, NULL);
