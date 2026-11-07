@@ -1,0 +1,24 @@
+#!/bin/sh
+# luckfox_tcs34725_histogram: DHCP server for the laptop on usb0 (config in
+# /etc/dnsmasq.conf: laptop 172.32.0.1/16, no route, no DNS). Starts after
+# S50usbdevice has made usb0; S99usb0config restarts it if it ever dies.
+DAEMON=/usr/bin/dnsmasq
+PIDFILE=/var/run/dnsmasq.pid
+case "$1" in
+	start)
+		[ -x $DAEMON ] || exit 0
+		printf "Starting dnsmasq (DHCP on usb0): "
+		start-stop-daemon -S -q -p $PIDFILE -x $DAEMON -- -C /etc/dnsmasq.conf -x $PIDFILE &&
+			echo OK || echo FAIL
+		;;
+	stop)
+		start-stop-daemon -K -q -p $PIDFILE -x $DAEMON
+		rm -f $PIDFILE
+		;;
+	restart|reload)
+		"$0" stop; sleep 1; "$0" start
+		;;
+	*)
+		echo "usage: $0 start|stop|restart"; exit 1
+		;;
+esac

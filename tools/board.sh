@@ -2,7 +2,7 @@
 #
 # Default: SSH over the USB cable as a network link. This project's Buildroot
 # image (tools/build_image.sh) brings up a USB NCM gadget, which macOS supports
-# natively: board 172.32.0.70, Mac 172.32.0.1 (network service "rk3xxx").
+# natively: board 172.32.0.70, Mac 172.32.0.1 (given by the board's DHCP server).
 # Login is by key (~/.ssh/id_ed25519.pub in the image's authorized_keys).
 #   BOARD=usb            SSH tunnelled through ADB (adb forward 2222 -> :22),
 #                        for the factory Ubuntu image, whose USB link is RNDIS

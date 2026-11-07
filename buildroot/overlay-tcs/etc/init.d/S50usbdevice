@@ -17,7 +17,7 @@ UVC_EN=off
 # luckfox_tcs34725_histogram (from luckfox_buildroot_yolo): RNDIS has no macOS driver; NCM is supported natively
 # by macOS, Linux and Windows 11 (same change as board/etc/init.d/S50usbdevice
 # on the Ubuntu image, commit 02c1910). Fixed MACs so the Mac sees the same
-# interface every boot and keeps its static 172.32.0.1/16 config.
+# interface every boot; dnsmasq (S51dnsmasq) gives that MAC 172.32.0.1/16.
 RNDIS_EN=off
 NCM_EN=on
 NCM_DEV_ADDR=02:4c:46:00:00:70

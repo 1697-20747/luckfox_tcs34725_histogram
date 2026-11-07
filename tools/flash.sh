@@ -54,5 +54,6 @@ for p in $PARTS; do
     "$RKDT" wl "$sector" "$DIR/$name.img"
 done
 "$RKDT" rd
-echo "Flashed; the board is rebooting. Expect it at 172.32.0.70 over USB (NCM) in ~20 s:"
+echo "Flashed; the board is rebooting. In ~20 s: http://luckfox.local/ (or http://172.32.0.70/),"
+echo "with the laptop's USB network on automatic (DHCP from the board). SSH:"
 echo "  ssh -o HostKeyAlias=luckfox-tcs34725 root@172.32.0.70"

@@ -16,9 +16,18 @@ TCS34725 ──I2C2 (0x29)──► tcs_logger (one static binary on the board)
                             ├─ lux + CCT (ams DN40), counts normalised per ms·gain
                             ├─ log lux histogram: live + one per dataset
                             ├─ sessions of labelled datasets → /userdata/tcs_logs/session-NNN_…/
-                            └─ web page + JSON API on :8081
-Mac: tools/open_page.sh (http://172.32.0.70:8081) · tools/pull_logs.sh · analysis/compare_ab.py
+                            └─ web page + JSON API on :80 and :8081, luckfox.local (mDNS)
+Laptop over USB: http://luckfox.local/ · Mac tools: open_page.sh · pull_logs.sh · analysis/compare_ab.py
 ```
+
+## Quick start (any laptop)
+
+1. Flash the image once (see [Build and flash](#build-and-flash)), or take a board that already has it.
+2. Plug the board's USB-C into a Mac, Windows 11 or Linux laptop with **default network settings**. No
+   driver, no address to type in: the board gives the laptop an address itself.
+3. After ~20 s open **http://luckfox.local/** (or **http://172.32.0.70/**, which always works).
+
+The laptop's Wi-Fi and internet keep working: the board hands out no default route and no DNS server.
 
 ## Wiring
 
@@ -76,7 +85,12 @@ logger started at boot. It is built from the Luckfox SDK and flashed over the US
   volume is never changed.
 - `brew install libusb` (for `rkdeveloptool`, which `tools/flash.sh` copies from the YOLO project's
   `build/` along with the RV1106 loader).
-- The USB network service `rk3xxx` at 172.32.0.1/16 (already set up on this Mac for the YOLO board).
+- Nothing for the network: the board's DHCP server sets the Mac's USB address. A Mac that was set up by
+  hand for the YOLO board (service `rk3xxx` at 172.32.0.1/16) can go back to the default, though the manual
+  setting also keeps working (it's the same address):
+  ```bash
+  networksetup -setdhcp "rk3xxx"
+  ```
 
 ### Build and flash
 
@@ -109,10 +123,29 @@ Both images carry a one-line fix to Luckfox's `luckfox-config`. As shipped, it c
 SDK's device tree: the node path is found twice, under `/aliases` and `/__symbols__`, so the overlay it
 generates doesn't parse.
 
-### SSH over USB
+### The USB link (plug and play)
 
-The image brings up a USB **NCM** network gadget, which macOS supports without a driver (same method and
-addresses as the YOLO board: board 172.32.0.70, Mac 172.32.0.1):
+The image brings up a USB **NCM** network gadget (the YOLO board's method). macOS, Linux and Windows 11
+have the NCM driver built in; Windows 10 has no driver for it in most versions (not tested). On the link:
+
+- The board is always **172.32.0.70**/16.
+- The board runs a **DHCP server** (`dnsmasq`, [`/etc/dnsmasq.conf`](buildroot/overlay-tcs/etc/dnsmasq.conf),
+  started by `S51dnsmasq`). The laptop gets **172.32.0.1** (its end of the link always has the same MAC);
+  any other client gets one from 172.32.0.100–199. It sends **no router and no DNS server**, and runs no
+  DNS, so the laptop's own internet connection and name lookups are untouched. Leases live in `/tmp`, so
+  every boot starts clean; unplugging and replugging gets the same address again.
+- **luckfox.local** is answered by the logger itself (a minimal mDNS responder, `--mdns luckfox`).
+  macOS, Windows 10/11 and desktop Linux (Avahi) resolve `.local` names this way. If a laptop doesn't,
+  use the address. The bare image has no logger, so no `luckfox.local` either; use 172.32.0.70.
+- The page is on port **80** as well as 8081, so no port number is needed.
+- The board's own DHCP client (`dhcpcd`) is kept off `usb0`.
+
+To test the image: flash it, set the laptop's USB network back to automatic/DHCP if it was set by hand,
+plug in, wait ~20 s and open http://luckfox.local/. On a Mac, `ipconfig getifaddr en<N>` (or the Network
+settings pane) shows 172.32.0.1; on Windows, `ipconfig` shows 172.32.0.1 with no default gateway on the
+new adapter; on Linux, `ip addr`. The board logs DHCP to `/tmp/dnsmasq.log`.
+
+### SSH over USB
 
 ```bash
 ssh -o HostKeyAlias=luckfox-tcs34725 root@172.32.0.70
@@ -127,7 +160,7 @@ use this link by default (`tools/board.sh`).
 ```bash
 bash tools/open_page.sh
 ```
-It opens **http://172.32.0.70:8081/**. The board is plug and play: power it up and the logger starts
+It opens **http://172.32.0.70:8081/** (from any laptop, no tools: http://luckfox.local/). The board is plug and play: power it up and the logger starts
 (`/etc/init.d/S99tcs_logger`, restarted if it exits; log `/tmp/tcs_logger.log`). Sessions go to
 `/userdata/tcs_logs/`, a partition of its own, so reflashing only the system keeps them.
 
@@ -280,7 +313,7 @@ be tested end to end.
 | `analysis/` | `compare_ab.py` |
 | `tests/` | unit tests (`make test`) |
 
-### HTTP API (port 8081)
+### HTTP API (ports 80 and 8081)
 
 | Endpoint | |
 |---|---|

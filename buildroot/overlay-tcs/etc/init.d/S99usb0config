@@ -10,6 +10,9 @@ retries=0
 
 usb0_config() {
 	if [ "$(cat /proc/device-tree/usbdrd/usb@ffb00000/dr_mode)" == "peripheral" ]; then
+		# luckfox_tcs34725_histogram: per call (it was never reset, so after
+		# a few replugs usb0 was no longer given its address)
+		retries=0
 		current_ip=$(ifconfig usb0 | grep -o 'inet addr:[^ ]*' | awk -F ':' '{print $2}')
 		echo "current_ip = $current_ip"
 		echo "TARGET_IP = $TARGET_IP"
@@ -41,6 +44,10 @@ usb_reset() {
 			echo "Detected USB DISCONNECTED."
 			/etc/init.d/S50usbdevice restart
 			usb0_config
+			# DHCP for the laptop (S51dnsmasq): it follows usb0 by itself,
+			# this only restarts it should it ever have died
+			[ -x /etc/init.d/S51dnsmasq ] && ! pidof dnsmasq >/dev/null &&
+				/etc/init.d/S51dnsmasq start
 		#elif [[ "$last_line" == *"CONFIGURED"* ]]; then
 		#    echo "Detected CONFIGURED. No action required."
 		#else

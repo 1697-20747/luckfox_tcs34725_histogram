@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-11-07 (evening) — plug and play over USB
+
+- Any laptop with default network settings can reach the board over USB: the image runs a DHCP server
+  on `usb0` (`dnsmasq`, `S51dnsmasq`) that gives the laptop 172.32.0.1/16 with no router and no DNS,
+  so its internet connection is unaffected. The board stays at 172.32.0.70; the NCM gadget is unchanged.
+  `dhcpcd` is kept off `usb0`. No more `networksetup -setmanual` on the Mac.
+- `tcs_logger`: `--port` can be given more than once (S99tcs_logger serves :80 and :8081), and
+  `--mdns NAME` answers NAME.local (S99tcs_logger: `luckfox`), so the page is at http://luckfox.local/.
+- Fix in `S99usb0config`: its retry counter was never reset, so after a few unplug/replug cycles usb0
+  no longer got its address back. It now also restarts dnsmasq should it have died.
+
 ## 2026-11-07 (later) — fresh histogram-only Buildroot install
 
 - The board was wiped and flashed with **this project's own Buildroot image** (`tools/build_image.sh`,
