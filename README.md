@@ -6,8 +6,8 @@ small web page from the board. The goal is to compare lens filters under the sam
 recording on the page in your own words (e.g. "glasses lens, not blue filter"), record as many datasets
 as you like in a session, then analyse them on the Mac.
 
-It runs on a **new board with Luckfox's factory Buildroot image**, with no firmware rebuild. It is
-installed and viewed over the **USB cable**. Build tooling, code style and the web page's look come
+The board runs a **histogram-only Buildroot image** built by this project, and is flashed, reached
+and viewed over the **USB cable**. Build tooling, code style and the web page's look come
 from [`luckfox_buildroot_yolo`](../luckfox_buildroot_yolo), which this project does not modify.
 
 ```
@@ -17,12 +17,12 @@ TCS34725 ──I2C2 (0x29)──► tcs_logger (one static binary on the board)
                             ├─ log lux histogram: live + one per dataset
                             ├─ sessions of labelled datasets → /userdata/tcs_logs/session-NNN_…/
                             └─ web page + JSON API on :8081
-Mac: tools/open_page.sh (adb forward) · tools/pull_logs.sh · analysis/compare_ab.py
+Mac: tools/open_page.sh (http://172.32.0.70:8081) · tools/pull_logs.sh · analysis/compare_ab.py
 ```
 
 ## Wiring
 
-The sensor uses the header's **I2C2_M0** pins. On factory firmware that bus is disabled; the installer
+The sensor uses the header's **I2C2_M0** pins. In the stock device tree that bus is disabled; the image
 turns it on through Luckfox's own `luckfox-config` (see [Setup](#setup)).
 
 Pins, from Luckfox's pin diagram for the Pico Ultra (`luckfox-config` on the board). They are the top
@@ -65,41 +65,82 @@ Measure **light through the filter**, so only the filter changes between A and B
 
 ## Setup
 
-On the Mac, once:
-```bash
-brew install --cask android-platform-tools
-```
-(`adb`. A factory board's USB network is RNDIS, which macOS has no driver for, but ADB works over the same
-cable.) The board build uses the Luckfox SDK Docker image and volume (`luckfox-sdk`) that are already
-set up for `luckfox_buildroot_yolo`. They are mounted read only.
+The board runs **this project's own Buildroot image**, which holds only the histogram logger: Luckfox's
+stock SDK kernel and Buildroot, with the camera app (rkipc), telnet and Samba turned off, I2C2 on, and the
+logger started at boot. It is built from the Luckfox SDK and flashed over the USB cable.
 
-Plug the board in by its USB-C port, then:
+### One-time setup on the Mac
+
+- Docker Desktop running, with the `luckfox-sdk` image and volume from `luckfox_buildroot_yolo`. The first
+  image build copies that volume to this project's own `luckfox-sdk-tcs` volume (about 17 GB); the YOLO
+  volume is never changed.
+- `brew install libusb` (for `rkdeveloptool`, which `tools/flash.sh` copies from the YOLO project's
+  `build/` along with the RV1106 loader).
+- The USB network service `rk3xxx` at 172.32.0.1/16 (already set up on this Mac for the YOLO board).
+
+### Build and flash
+
 ```bash
 bash tools/build.sh
 ```
 ```bash
-bash tools/deploy.sh
+bash tools/build_image.sh
 ```
+Then put the board in **maskrom** mode: unplug it, hold the **BOOT** button, plug the USB-C cable in,
+release BOOT. Then:
+```bash
+bash tools/flash.sh
+```
+This replaces everything on the board's eMMC. The image's partition table (`.env.txt`) gives the sectors;
+the method is the one `luckfox_buildroot_yolo` verified on this hardware. The board reboots by itself.
+
+### Bare image (for other projects)
+
+```bash
+bash tools/build_image.sh --bare
+```
+This builds the same system without the logger: stock Luckfox Buildroot with I2C2_M0 on (`/dev/i2c-2`,
+100 kHz), USB NCM + SSH key login, and rkipc, telnet and Samba off. It goes to
+`build/buildroot-image-bare-<stamp>/` (named in `build/LATEST_BARE_IMAGE`); flash it with
+`bash tools/flash.sh build/buildroot-image-bare-<stamp>`. Other buses are set up in `/etc/luckfox.cfg`
+or with `luckfox-config`.
+
+Both images carry a one-line fix to Luckfox's `luckfox-config`. As shipped, it can't enable I2C on this
+SDK's device tree: the node path is found twice, under `/aliases` and `/__symbols__`, so the overlay it
+generates doesn't parse.
+
+### SSH over USB
+
+The image brings up a USB **NCM** network gadget, which macOS supports without a driver (same method and
+addresses as the YOLO board: board 172.32.0.70, Mac 172.32.0.1):
+
+```bash
+ssh -o HostKeyAlias=luckfox-tcs34725 root@172.32.0.70
+```
+
+Login is by key only (`~/.ssh/id_ed25519.pub` is built into the image); every password is locked. The
+host-key alias keeps this board's key apart from the YOLO board's, which uses the same address. The tools
+use this link by default (`tools/board.sh`).
+
+### Open the page
+
 ```bash
 bash tools/open_page.sh
 ```
+It opens **http://172.32.0.70:8081/**. The board is plug and play: power it up and the logger starts
+(`/etc/init.d/S99tcs_logger`, restarted if it exits; log `/tmp/tcs_logger.log`). Sessions go to
+`/userdata/tcs_logs/`, a partition of its own, so reflashing only the system keeps them.
 
-`deploy.sh` copies the files over ADB and runs [`board/install_on_board.sh`](board/install_on_board.sh)
-on the board. That script:
-- installs `/root/tcs_logger/` (the program, `www/` and `tcs_logger.env`) and `/etc/init.d/S99tcs_logger`,
-  which starts the logger at every boot and restarts it if it exits;
-- creates `/userdata/tcs_logs/`, where the sessions go;
-- adds `I2C2_M0_STATUS=1` and `I2C2_M0_SPEED=100000` to `/etc/luckfox.cfg`. Luckfox's
-  `S99luckfoxconfigload` applies that file at every boot.
+The board has no reliable clock: the page sets it from the browser when opened (not while recording).
+Health check (bus, sensor ID, log): `bash tools/check_board.sh`.
 
-**On a new board the first deploy reboots it once**, because I2C2 only appears after a reboot. After
-that, the board is plug and play: power it up and the logger starts. `tools/open_page.sh` forwards the
-board's port 8081 and opens **http://localhost:8081/**. Run it again after replugging.
+### Updating only the logger
 
-Health check (sensor ID, bus, log): `bash tools/check_board.sh`.
+After a code change there's no need to reflash: `bash tools/build.sh && bash tools/deploy.sh` copies the
+new program and page over SSH (via [`board/install_on_board.sh`](board/install_on_board.sh)).
 
-Over a network instead of ADB (Ethernet, WiFi, or a Linux/Windows host where RNDIS at 172.32.0.93 works),
-put `BOARD=root@<ip>` in front of any tool.
+Other transports: `BOARD=usb` (SSH tunnelled through ADB, for Luckfox's factory Ubuntu image, whose RNDIS
+USB link macOS can't use), `BOARD=adb` (plain adb), or `BOARD=root@<ip>` (Ethernet/WiFi).
 
 ## Using it
 

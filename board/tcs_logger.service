@@ -1,0 +1,21 @@
+# luckfox_tcs34725_histogram: TCS34725 light logger, for Luckfox's Ubuntu
+# image (systemd). Installed to /etc/systemd/system/ by install_on_board.sh;
+# Buildroot images use /etc/init.d/S99tcs_logger instead.
+[Unit]
+Description=TCS34725 light logger (luckfox_tcs34725_histogram)
+# rc.local runs luckfox-config load, which enables I2C2 from /etc/luckfox.cfg;
+# the logger also retries the sensor every second, so ordering is not critical
+After=rc-local.service
+
+[Service]
+EnvironmentFile=-/root/tcs_logger/tcs_logger.env
+ExecStart=/root/tcs_logger/tcs_logger --www /root/tcs_logger/www $TCS_ARGS
+StandardOutput=append:/tmp/tcs_logger.log
+StandardError=append:/tmp/tcs_logger.log
+# SIGTERM closes an open recording cleanly
+KillSignal=SIGTERM
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

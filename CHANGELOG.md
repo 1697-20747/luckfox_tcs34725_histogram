@@ -1,5 +1,31 @@
 # Changelog
 
+## 2026-11-07 (later) — fresh histogram-only Buildroot install
+
+- The board was wiped and flashed with **this project's own Buildroot image** (`tools/build_image.sh`,
+  `tools/flash.sh`). The Ubuntu system and the YOLO26n/YOLO11s detectors are gone. Built from a copy
+  of the SDK volume (`luckfox-sdk-tcs`); `luckfox_buildroot_yolo` and its `luckfox-sdk` volume are unchanged.
+- The image is the stock Luckfox kernel and Buildroot, with rkipc, telnet and Samba off. It has I2C2_M0
+  on, the root filesystem mounted read-write, a USB **NCM** link (board 172.32.0.70, the YOLO board's
+  method), SSH key login only (every password locked), and the logger started at boot.
+- **Bare image** for other projects: `tools/build_image.sh --bare` is the same system without the logger.
+- Fix: Luckfox's `luckfox-config` couldn't enable I2C2 on this SDK's device tree. It reads the node path
+  twice (from `/aliases` and `/__symbols__`), so the overlay it generates fails to parse. The image ships a
+  copy patched to keep the first match.
+- `tools/board.sh` now defaults to `root@172.32.0.70`; `BOARD=usb` (the ADB tunnel) remains for the
+  factory Ubuntu image.
+
+## 2026-11-07 — installed on the board
+
+- The board runs Luckfox's **Ubuntu 22.04** image (systemd), not Buildroot. Added `tcs_logger.service`;
+  the installer uses it when systemd is present, otherwise the init script.
+- SSH over USB is now **tunnelled through ADB** (`BOARD=usb`, the default; key login). The YOLO board's
+  RNDIS→NCM method was tried first. This kernel has no NCM/ECM gadget, so the factory USB script was put
+  back (saved as `/root/S50usbdevice.rndis.orig` on the board).
+- Installed and running: service enabled, page served on :8081. **The sensor isn't wired yet**, so it shows
+  "no answer: check wiring". Timeouts now get that hint too.
+- Tool transport fixes: no macOS xattrs in tar, and file times are not restored (the board clock is unreliable).
+
 ## 2026-10-30 (later) — sessions and free-text labels
 
 - Recordings are now **datasets in sessions**. The label is free text typed on the page (e.g. "glasses

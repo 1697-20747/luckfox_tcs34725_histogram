@@ -12,7 +12,7 @@ trap 'rm -rf "$TMP"' EXIT
 if [ "$BOARD" = adb ]; then
     adb pull /userdata/tcs_logs/. "$TMP/" >/dev/null
 else
-    ssh "$BOARD" 'cd /userdata/tcs_logs && tar -cf - .' | tar -xf - -C "$TMP"
+    board_ssh 'cd /userdata/tcs_logs && tar -cf - .' | tar -xf - -C "$TMP"
 fi
 # never overwrite a data file already on the Mac; the index may have grown
 cp -Rn "$TMP"/. "$DEST"/ 2>/dev/null || true

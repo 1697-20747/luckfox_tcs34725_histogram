@@ -1,7 +1,8 @@
 #!/bin/bash
-# Install tcs_logger on a factory Luckfox Pico Ultra over USB (ADB) and start
-# it. First install on a new board: enables I2C2 and reboots it once.
-#   tools/deploy.sh                      # ADB (default)
+# Install tcs_logger on a Luckfox Pico Ultra over USB and start it. If I2C2
+# has to be enabled first, the board is rebooted once.
+#   tools/deploy.sh                      # SSH over USB via ADB (default)
+#   BOARD=adb tools/deploy.sh            # plain ADB
 #   BOARD=root@192.168.1.50 tools/deploy.sh   # SSH over a network
 #   FORCE_ENV=1 tools/deploy.sh          # also overwrite the board's tcs_logger.env
 set -euo pipefail
@@ -10,7 +11,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 [ -x "$ROOT/build/board/tcs_logger" ] || { echo "build first: tools/build.sh"; exit 1; }
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
-cp "$ROOT/build/board/tcs_logger" "$ROOT"/board/{S99tcs_logger,tcs_logger.env,install_on_board.sh} "$STAGE/"
+cp "$ROOT/build/board/tcs_logger" "$ROOT"/board/{S99tcs_logger,tcs_logger.service,tcs_logger.env,install_on_board.sh} "$STAGE/"
 cp -R "$ROOT/www" "$STAGE/www"
 find "$STAGE" -name '.DS_Store' -delete
 

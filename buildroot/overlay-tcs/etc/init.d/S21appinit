@@ -1,0 +1,22 @@
+#!/bin/sh
+# luckfox_tcs34725_histogram: replaces Luckfox's S21appinit. Luckfox's
+# /oem/usr/bin/RkLunch.sh still does the board bring-up (kernel modules, ISP
+# setup), but its last step, launching Rockchip's rkipc camera demo app, is
+# dropped: this board runs only the light logger. /oem is its own partition,
+# so RkLunch.sh is filtered into /tmp at boot rather than edited. (Same
+# approach as luckfox_buildroot_yolo, which swaps rkipc for its own app.)
+[ -f /etc/profile.d/RkEnv.sh ] && source /etc/profile.d/RkEnv.sh
+case $1 in
+	start)
+		sed -e 's#^\([[:space:]]*\)rkipc -a /oem/usr/share/iqfiles &#\1: rkipc disabled#' \
+		    -e 's#^\([[:space:]]*\)rkipc &#\1: rkipc disabled#' \
+		    /oem/usr/bin/RkLunch.sh > /tmp/RkLunch-tcs.sh
+		sh /tmp/RkLunch-tcs.sh
+		;;
+	stop)
+		sh /oem/usr/bin/RkLunch-stop.sh
+		;;
+	*)
+		exit 1
+		;;
+esac

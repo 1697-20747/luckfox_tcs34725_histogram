@@ -519,7 +519,8 @@ static int sensor_bringup(void)
     pthread_mutex_lock(&S.mu);
     char hint[48] = "";
     if (e == ENODEV) snprintf(hint, sizeof hint, " (chip ID 0x%02X, expected 0x44/0x4D)", bad_id);
-    else if (e == EREMOTEIO || e == ENXIO || e == EIO) snprintf(hint, sizeof hint, " (no ACK: check wiring)");
+    else if (e == EREMOTEIO || e == ENXIO || e == EIO || e == ETIMEDOUT)
+        snprintf(hint, sizeof hint, " (no answer: check wiring)");
     else if (e == ENOENT) snprintf(hint, sizeof hint, " (I2C2 not enabled yet: reboot)");
     snprintf(S.err, sizeof S.err, "%s @0x%02X: %s%s", opt_i2c, opt_addr, strerror(e), hint);
     S.sensor_ok = 0;
