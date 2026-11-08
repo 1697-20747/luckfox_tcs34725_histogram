@@ -13,7 +13,8 @@
   The built-in key still works. Plug in a laptop and `ssh root@luckfox.local`.
 - The bare image (`--bare`) gets all of this too: a plug-and-play base for other projects.
 - Flashed to the board and checked from the Mac (2026-11-08): dnsmasq serving DHCP on usb0, page on :80
-  and :8081, `luckfox.local` resolving, SSH by name. Found and fixed: macOS waited 5 s on every
+  and :8081, `luckfox.local` resolving, SSH by name and password login (root / luckfox); with the Mac
+  on automatic it got 172.32.0.1 by DHCP at 7 s after boot, no router, Wi-Fi default route kept. Found and fixed: macOS waited 5 s on every
   `luckfox.local` lookup for an IPv6 answer; `luckfox-mdns` now answers AAAA queries with an NSEC
   record ("A only"), and lookups take ~5 ms. S52mdns and S99tcs_logger detach their restart loop from
   the caller's output (starting them over SSH used to hang the session).
