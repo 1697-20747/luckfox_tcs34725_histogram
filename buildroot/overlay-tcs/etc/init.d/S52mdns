@@ -13,7 +13,7 @@ case "$1" in
 				$DAEMON $NAME >> /tmp/luckfox-mdns.log 2>&1
 				sleep 5
 			done
-		) &
+		) </dev/null >/dev/null 2>&1 &   # detached: don't hold the caller's output open
 		echo $! > $PIDFILE
 		;;
 	stop)

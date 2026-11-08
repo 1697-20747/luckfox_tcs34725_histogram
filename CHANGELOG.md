@@ -12,6 +12,11 @@
 - SSH password login: root / `luckfox` (Luckfox's factory password), over USB and any other network.
   The built-in key still works. Plug in a laptop and `ssh root@luckfox.local`.
 - The bare image (`--bare`) gets all of this too: a plug-and-play base for other projects.
+- Flashed to the board and checked from the Mac (2026-11-08): dnsmasq serving DHCP on usb0, page on :80
+  and :8081, `luckfox.local` resolving, SSH by name. Found and fixed: macOS waited 5 s on every
+  `luckfox.local` lookup for an IPv6 answer; `luckfox-mdns` now answers AAAA queries with an NSEC
+  record ("A only"), and lookups take ~5 ms. S52mdns and S99tcs_logger detach their restart loop from
+  the caller's output (starting them over SSH used to hang the session).
 - Fix in `S99usb0config`: its retry counter was never reset, so after a few unplug/replug cycles usb0
   no longer got its address back. It now also restarts dnsmasq should it have died.
 

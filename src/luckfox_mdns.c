@@ -5,7 +5,9 @@
  * resolve .local names this way. It answers A queries for NAME.local with the
  * IPv4 address of the interface the query came in on (172.32.0.70 over USB,
  * the Wi-Fi or Ethernet address there), and nothing else: no services, no
- * announcing, no probing. Interfaces come and go (usb0 is reconfigured on
+ * announcing, no probing. An AAAA (IPv6) query gets an NSEC record saying the
+ * name has only an A record (RFC 6762 6.1); without it macOS waits 5 s for an
+ * IPv6 answer before every lookup. Interfaces come and go (usb0 is reconfigured on
  * every USB replug, Wi-Fi may be set up later), so group membership is
  * renewed on every interface every few seconds.
  *
@@ -156,7 +158,7 @@ int main(int argc, char **argv)
             if (off < 0 || off + 4 > n) break;
             int type = (q[off] << 8) | q[off + 1];
             off += 4;
-            if (!strcmp(name, want) && (type == 1 || type == 255)) hit = 1;   /* A or ANY */
+            if (!strcmp(name, want) && (type == 1 || type == 28 || type == 255)) hit |= type == 28 ? 2 : 1;
         }
         if (!hit) continue;
 
@@ -164,7 +166,8 @@ int main(int argc, char **argv)
          * interface. Any other source port is a "legacy" one-shot resolver:
          * answer it directly, echoing its ID and question (RFC 6762 6.7). */
         int legacy = ntohs(from.sin_port) != MDNS_PORT;
-        uint8_t r[200] = {0};
+        if (legacy && !(hit & 1)) continue;                   /* legacy: A queries only */
+        uint8_t r[400] = {0};                                 /* worst case ~260 */
         int o = 12;
         if (legacy) {
             r[0] = q[0]; r[1] = q[1];
@@ -183,6 +186,20 @@ int main(int argc, char **argv)
         r[o++] = 0; r[o++] = 4;
         memcpy(r + o, &me.s_addr, 4);
         o += 4;
+        if (!legacy) {
+            /* additional: NSEC, "NAME has an A record and nothing else" */
+            r[11] = 1;                                        /* arcount 1 */
+            o = put_name(r, o, want);
+            r[o++] = 0; r[o++] = 47;                          /* NSEC */
+            r[o++] = 0x80; r[o++] = 1;                        /* IN + cache flush */
+            r[o++] = 0; r[o++] = 0; r[o++] = 0; r[o++] = 120; /* TTL */
+            int rdlen_at = o;
+            o += 2;
+            o = put_name(r, o, want);                         /* next name: itself */
+            r[o++] = 0; r[o++] = 1; r[o++] = 0x40;            /* window 0, 1 byte, bit 1 = A */
+            int rdlen = o - rdlen_at - 2;
+            r[rdlen_at] = (uint8_t)(rdlen >> 8); r[rdlen_at + 1] = (uint8_t)rdlen;
+        }
         struct ip_mreqn m = {.imr_ifindex = ifidx};
         setsockopt(s, IPPROTO_IP, IP_MULTICAST_IF, &m, sizeof m);
         struct sockaddr_in to = legacy ? from

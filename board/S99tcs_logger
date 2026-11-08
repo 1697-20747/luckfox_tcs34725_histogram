@@ -19,7 +19,7 @@ case "$1" in
 				$APP/tcs_logger --www $APP/www --port 8081 --port 80 $TCS_ARGS >> /tmp/tcs_logger.log 2>&1
 				sleep 5
 			done
-		) &
+		) </dev/null >/dev/null 2>&1 &   # detached: don't hold the caller's output open
 		echo $! > $PIDFILE
 		;;
 	stop)
