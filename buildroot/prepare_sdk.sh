@@ -12,7 +12,8 @@
 #     read-write at boot, and rootfs file ownership restored before mkfs.
 #  3. Add overlay-tcs (buildroot/overlay-tcs + the logger) as the last overlay.
 #     With BARE=1, the overlay leaves the logger out: a plain Buildroot system
-#     with I2C2 on, USB NCM + SSH key login, rkipc/telnet/Samba off.
+#     with I2C2 on, USB NCM + DHCP for the laptop, luckfox.local, SSH (root /
+#     luckfox, or the built-in key), rkipc/telnet/Samba off.
 # Idempotent.
 set -euo pipefail
 
@@ -73,6 +74,13 @@ else
     cp /work/board/S99tcs_logger "$O/etc/init.d/"
     chmod 755 "$O/root/tcs_logger/tcs_logger"
 fi
+# 3a. luckfox-mdns (src/luckfox_mdns.c): answers luckfox.local, in both
+#     variants (started by S52mdns). Static, built with the SDK's toolchain.
+TC=$SDK/tools/linux/toolchain/arm-rockchip830-linux-uclibcgnueabihf/bin/arm-rockchip830-linux-uclibcgnueabihf
+mkdir -p "$O/usr/bin"
+${TC}-gcc -O2 -Wall -Wextra -static -o "$O/usr/bin/luckfox-mdns" /work/src/luckfox_mdns.c
+${TC}-strip "$O/usr/bin/luckfox-mdns"
+echo "luckfox-mdns: built"
 # 3b. luckfox-config fix: in this SDK's device tree "i2c2 = ..." is in both
 #     /aliases and /__symbols__, so luckfox_get_device_name returns the node path
 #     twice, the generated overlay doesn't parse, and luckfox.cfg's

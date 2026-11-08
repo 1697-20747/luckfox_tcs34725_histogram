@@ -29,6 +29,12 @@ Laptop over USB: http://luckfox.local/ · Mac tools: open_page.sh · pull_logs.s
 
 The laptop's Wi-Fi and internet keep working: the board hands out no default route and no DNS server.
 
+To log in: `ssh root@luckfox.local` (or `root@172.32.0.70`), password **`luckfox`**. Every Mac, Linux
+and Windows 10/11 laptop has `ssh` built in. The same works later over Wi-Fi or Ethernet.
+
+For a board without the logger, as a base for other projects, flash the
+[bare image](#bare-image-for-other-projects): same plug-in-and-go USB link and login, no logger.
+
 ## Wiring
 
 The sensor uses the header's **I2C2_M0** pins. In the stock device tree that bus is disabled; the image
@@ -113,8 +119,10 @@ the method is the one `luckfox_buildroot_yolo` verified on this hardware. The bo
 ```bash
 bash tools/build_image.sh --bare
 ```
-This builds the same system without the logger: stock Luckfox Buildroot with I2C2_M0 on (`/dev/i2c-2`,
-100 kHz), USB NCM + SSH key login, and rkipc, telnet and Samba off. It goes to
+This builds the same system without the logger, as a base to flash for other projects: stock Luckfox
+Buildroot with I2C2_M0 on (`/dev/i2c-2`, 100 kHz), the plug-and-play USB link (DHCP for the laptop,
+`luckfox.local`), SSH as root with password `luckfox`, and rkipc, telnet and Samba off. Plug it in and
+`ssh root@luckfox.local`. It goes to
 `build/buildroot-image-bare-<stamp>/` (named in `build/LATEST_BARE_IMAGE`); flash it with
 `bash tools/flash.sh build/buildroot-image-bare-<stamp>`. Other buses are set up in `/etc/luckfox.cfg`
 or with `luckfox-config`.
@@ -134,10 +142,12 @@ have the NCM driver built in; Windows 10 has no driver for it in most versions (
   any other client gets one from 172.32.0.100–199. It sends **no router and no DNS server**, and runs no
   DNS, so the laptop's own internet connection and name lookups are untouched. Leases live in `/tmp`, so
   every boot starts clean; unplugging and replugging gets the same address again.
-- **luckfox.local** is answered by the logger itself (a minimal mDNS responder, `--mdns luckfox`).
-  macOS, Windows 10/11 and desktop Linux (Avahi) resolve `.local` names this way. If a laptop doesn't,
-  use the address. The bare image has no logger, so no `luckfox.local` either; use 172.32.0.70.
-- The page is on port **80** as well as 8081, so no port number is needed.
+- **luckfox.local** is answered by `luckfox-mdns` ([`src/luckfox_mdns.c`](src/luckfox_mdns.c), started
+  by `S52mdns`, in both images), a minimal mDNS responder. It answers on every interface with that
+  interface's address, so the name also works once the board is on Wi-Fi or Ethernet. macOS,
+  Windows 10/11 and desktop Linux (Avahi) resolve `.local` names this way; if a laptop doesn't, use the
+  address.
+- The logger's page is on port **80** as well as 8081, so no port number is needed.
 - The board's own DHCP client (`dhcpcd`) is kept off `usb0`.
 
 To test the image: flash it, set the laptop's USB network back to automatic/DHCP if it was set by hand,
@@ -151,7 +161,9 @@ new adapter; on Linux, `ip addr`. The board logs DHCP to `/tmp/dnsmasq.log`.
 ssh -o HostKeyAlias=luckfox-tcs34725 root@172.32.0.70
 ```
 
-Login is by key only (`~/.ssh/id_ed25519.pub` is built into the image); every password is locked. The
+Login: root, password **`luckfox`** (Luckfox's factory password), from any laptop and any network.
+`~/.ssh/id_ed25519.pub` from this Mac is also built into the image, so the tools log in with no password.
+Security isn't a goal for these boards: change the password (`passwd`) if one ever matters. The
 host-key alias keeps this board's key apart from the YOLO board's, which uses the same address. The tools
 use this link by default (`tools/board.sh`).
 

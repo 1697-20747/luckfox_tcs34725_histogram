@@ -1,0 +1,30 @@
+#!/bin/sh
+# luckfox_tcs34725_histogram: answer luckfox.local by multicast DNS on every
+# interface (USB now, Wi-Fi or Ethernet once set up). /usr/bin/luckfox-mdns is
+# built by buildroot/prepare_sdk.sh. Restarted if it ever exits.
+DAEMON=/usr/bin/luckfox-mdns
+NAME=luckfox
+PIDFILE=/var/run/luckfox-mdns-loop.pid
+case "$1" in
+	start)
+		[ -x $DAEMON ] || exit 0
+		(
+			while :; do
+				$DAEMON $NAME >> /tmp/luckfox-mdns.log 2>&1
+				sleep 5
+			done
+		) &
+		echo $! > $PIDFILE
+		;;
+	stop)
+		[ -f $PIDFILE ] && kill "$(cat $PIDFILE)" 2>/dev/null
+		rm -f $PIDFILE
+		killall luckfox-mdns 2>/dev/null
+		;;
+	restart)
+		"$0" stop; sleep 1; "$0" start
+		;;
+	*)
+		echo "usage: $0 start|stop|restart"; exit 1
+		;;
+esac

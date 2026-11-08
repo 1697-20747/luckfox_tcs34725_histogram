@@ -3,8 +3,8 @@
 # Installed to /etc/init.d/ by board/install_on_board.sh. Runs after
 # S99luckfoxconfigload (which enables I2C2 from /etc/luckfox.cfg).
 # Page: http://luckfox.local/ or http://172.32.0.70/ (port 80 and 8081; the
-# laptop gets its USB address by DHCP from S51dnsmasq). luckfox.local is
-# answered by the logger itself (--mdns).
+# laptop gets its USB address by DHCP from S51dnsmasq; luckfox.local is
+# answered by luckfox-mdns, S52mdns).
 # Settings: /root/tcs_logger/tcs_logger.env (TCS_ARGS="--gain 16 ...").
 APP=/root/tcs_logger
 PIDFILE=/var/run/tcs_logger-loop.pid
@@ -16,7 +16,7 @@ case "$1" in
 		# restart loop: if the logger ever exits, start it again in 5 s
 		(
 			while :; do
-				$APP/tcs_logger --www $APP/www --port 8081 --port 80 --mdns luckfox $TCS_ARGS >> /tmp/tcs_logger.log 2>&1
+				$APP/tcs_logger --www $APP/www --port 8081 --port 80 $TCS_ARGS >> /tmp/tcs_logger.log 2>&1
 				sleep 5
 			done
 		) &

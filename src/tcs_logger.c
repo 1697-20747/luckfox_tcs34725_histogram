@@ -6,7 +6,6 @@
  *                  histograms and appends to the open recording (CSV).
  *   http threads : web page and JSON API on :8081 (and :80 on the board,
  *                  from S99tcs_logger), one short-lived thread per request.
- *   mdns thread  : with --mdns NAME, answers NAME.local over USB (Linux only).
  *
  * Data is organised as sessions of datasets. A session is a folder
  *   <logdir>/session-NNN_<YYYYmmdd-HHMMSS>/
@@ -43,11 +42,6 @@
 #include <unistd.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
-#ifdef __linux__
-#include <arpa/inet.h>
-#include <net/if.h>
-#include <sys/ioctl.h>
-#endif
 #include <sys/stat.h>
 #include <sys/time.h>
 
@@ -68,8 +62,6 @@ static int opt_addr = TCS_ADDR;
 #define MAX_PORTS 4
 static int opt_ports[MAX_PORTS] = {8081};
 static int n_ports = 0;              /* --port given n times; 0: just 8081 */
-static const char *opt_mdns = NULL;  /* --mdns NAME: answer NAME.local */
-static const char *opt_mdns_if = "usb0";
 static const char *opt_www = "/root/tcs_logger/www";
 static const char *opt_logdir = "/userdata/tcs_logs";
 static int opt_sim = 0;
@@ -1061,148 +1053,6 @@ static void *http_thread(void *arg)
     return NULL;
 }
 
-/* ---- mDNS: NAME.local -> the board's address on usb0 -------------------- */
-/* A minimal multicast DNS responder (RFC 6762), so a laptop on the USB link
- * can open http://NAME.local/ (macOS, Windows 10/11 and most Linux desktops
- * resolve .local names this way). It answers A queries for NAME.local with
- * usb0's IPv4 address and nothing else; it does not announce or probe.
- * usb0 is reconfigured on every USB replug, so the group membership is
- * renewed every few seconds. Linux only (the board); a no-op elsewhere. */
-#ifdef __linux__
-#define MDNS_PORT 5353
-
-/* Decode the DNS name at off into out (dotted, lower case). Returns the
- * offset just past the name in the packet, or -1. Follows compression. */
-static int dns_name(const uint8_t *p, int n, int off, char *out, int outsz)
-{
-    int end = -1, len = 0, hops = 0;
-    while (off < n) {
-        int l = p[off];
-        if (l == 0) {
-            if (end < 0) end = off + 1;
-            out[len] = 0;
-            return end;
-        }
-        if ((l & 0xc0) == 0xc0) {
-            if (off + 1 >= n || ++hops > 16) return -1;
-            if (end < 0) end = off + 2;
-            off = ((l & 0x3f) << 8) | p[off + 1];
-            continue;
-        }
-        if (l > 63 || off + 1 + l > n || len + l + 2 > outsz) return -1;
-        if (len) out[len++] = '.';
-        for (int i = 0; i < l; i++) out[len++] = (char)tolower(p[off + 1 + i]);
-        off += 1 + l;
-    }
-    return -1;
-}
-
-static int put_name(uint8_t *p, int off, const char *name)   /* dotted -> labels */
-{
-    while (*name) {
-        const char *dot = strchr(name, '.');
-        int l = dot ? (int)(dot - name) : (int)strlen(name);
-        p[off++] = (uint8_t)l;
-        memcpy(p + off, name, (size_t)l);
-        off += l;
-        name += l + (dot ? 1 : 0);
-    }
-    p[off++] = 0;
-    return off;
-}
-
-static void *mdns_thread(void *arg)
-{
-    (void)arg;
-    char want[80];
-    snprintf(want, sizeof want, "%s.local", opt_mdns);
-    for (char *c = want; *c; c++) *c = (char)tolower(*c);
-
-    int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-    int one = 1, ttl = 255;
-    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    setsockopt(s, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof ttl);
-    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(MDNS_PORT), .sin_addr.s_addr = htonl(INADDR_ANY)};
-    if (bind(s, (struct sockaddr *)&a, sizeof a) < 0) {
-        fprintf(stderr, "tcs_logger: mdns: cannot bind :%d: %s\n", MDNS_PORT, strerror(errno));
-        close(s);
-        return NULL;
-    }
-    struct timeval tv = {.tv_sec = 5};
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    fprintf(stderr, "tcs_logger: mdns: answering %s on %s\n", want, opt_mdns_if);
-
-    struct in_addr group = {.s_addr = inet_addr("224.0.0.251")};
-    while (!quit) {
-        /* (re)join on usb0 and look up its address: both change on replug */
-        struct in_addr me = {0};
-        int ifi = (int)if_nametoindex(opt_mdns_if);
-        if (ifi > 0) {
-            struct ip_mreqn m = {.imr_multiaddr = group, .imr_ifindex = ifi};
-            setsockopt(s, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof m);  /* EADDRINUSE: already in */
-            setsockopt(s, IPPROTO_IP, IP_MULTICAST_IF, &m, sizeof m);
-            struct ifreq ifr = {0};
-            snprintf(ifr.ifr_name, sizeof ifr.ifr_name, "%s", opt_mdns_if);
-            ifr.ifr_addr.sa_family = AF_INET;
-            if (ioctl(s, SIOCGIFADDR, &ifr) == 0) me = ((struct sockaddr_in *)&ifr.ifr_addr)->sin_addr;
-        }
-
-        uint8_t q[1500];
-        struct sockaddr_in from;
-        socklen_t fl = sizeof from;
-        int n = (int)recvfrom(s, q, sizeof q, 0, (struct sockaddr *)&from, &fl);
-        if (n < 12 || !me.s_addr) continue;
-        if (q[2] & 0x80) continue;                         /* a response, not a query */
-        int qd = (q[4] << 8) | q[5], off = 12, hit = 0;
-        char name[256];
-        for (int i = 0; i < qd && off > 0; i++) {
-            off = dns_name(q, n, off, name, sizeof name);
-            if (off < 0 || off + 4 > n) break;
-            int type = (q[off] << 8) | q[off + 1];
-            off += 4;
-            if (!strcmp(name, want) && (type == 1 || type == 255)) hit = 1;   /* A or ANY */
-        }
-        if (!hit) continue;
-
-        /* Port 5353: a normal mDNS query, answer to the group. Any other source
-         * port is a "legacy" one-shot resolver: answer it directly, echoing
-         * its ID and question (RFC 6762 section 6.7). */
-        int legacy = ntohs(from.sin_port) != MDNS_PORT;
-        uint8_t r[300] = {0};
-        int o = 12;
-        if (legacy) {
-            r[0] = q[0]; r[1] = q[1];
-            r[5] = 1;                                         /* qdcount 1 */
-            o = put_name(r, o, want);
-            r[o++] = 0; r[o++] = 1; r[o++] = 0; r[o++] = 1;   /* A, IN */
-        }
-        r[2] = 0x84;                                          /* response, authoritative */
-        r[7] = 1;                                             /* ancount 1 */
-        o = put_name(r, o, want);
-        uint32_t ttl_s = legacy ? 10 : 120;
-        r[o++] = 0; r[o++] = 1;                               /* A */
-        r[o++] = legacy ? 0x00 : 0x80; r[o++] = 1;            /* IN (+ cache flush) */
-        r[o++] = (uint8_t)(ttl_s >> 24); r[o++] = (uint8_t)(ttl_s >> 16);
-        r[o++] = (uint8_t)(ttl_s >> 8); r[o++] = (uint8_t)ttl_s;
-        r[o++] = 0; r[o++] = 4;
-        memcpy(r + o, &me.s_addr, 4);
-        o += 4;
-        struct sockaddr_in to = legacy ? from
-            : (struct sockaddr_in){.sin_family = AF_INET, .sin_port = htons(MDNS_PORT), .sin_addr = group};
-        sendto(s, r, (size_t)o, 0, (struct sockaddr *)&to, sizeof to);
-    }
-    close(s);
-    return NULL;
-}
-#else
-static void *mdns_thread(void *arg)
-{
-    (void)arg;
-    fprintf(stderr, "tcs_logger: --mdns is only supported on Linux; ignored\n");
-    return NULL;
-}
-#endif
-
 /* ---- main --------------------------------------------------------------- */
 
 static void on_signal(int sig)
@@ -1218,8 +1068,7 @@ static void usage(const char *p)
             "  --i2c DEV       I2C bus (default /dev/i2c-2: header I2C2_M0, GPIO1_A0 SCL / GPIO1_A1 SDA)\n"
             "  --addr N        sensor address (default 0x29)\n"
             "  --port N        HTTP port (default 8081); repeat for more ports (up to 4)\n"
-            "  --mdns NAME     answer NAME.local by multicast DNS (Linux; S99tcs_logger: luckfox)\n"
-            "  --mdns-if IF    interface for --mdns (default usb0)\n"
+
             "  --www DIR       web page directory (default /root/tcs_logger/www)\n"
             "  --logdir DIR    sessions (default /userdata/tcs_logs)\n"
             "  --atime MS      integration time, 2.4..614.4 ms (default 100.8)\n"
@@ -1233,8 +1082,7 @@ int main(int argc, char **argv)
     static const struct option lo[] = {
         {"i2c", 1, 0, 'i'}, {"addr", 1, 0, 'a'}, {"port", 1, 0, 'p'}, {"www", 1, 0, 'w'},
         {"logdir", 1, 0, 'l'}, {"atime", 1, 0, 't'}, {"gain", 1, 0, 'g'}, {"autogain", 0, 0, 'A'},
-        {"sim", 0, 0, 's'}, {"help", 0, 0, 'h'}, {"mdns", 1, 0, 'm'}, {"mdns-if", 1, 0, 'M'},
-        {0, 0, 0, 0}};
+        {"sim", 0, 0, 's'}, {"help", 0, 0, 'h'}, {0, 0, 0, 0}};
     int c;
     while ((c = getopt_long(argc, argv, "h", lo, NULL)) != -1) {
         switch (c) {
@@ -1244,8 +1092,6 @@ int main(int argc, char **argv)
             if (n_ports == MAX_PORTS) { usage(argv[0]); return 2; }
             opt_ports[n_ports++] = atoi(optarg);
             break;
-        case 'm': opt_mdns = optarg; break;
-        case 'M': opt_mdns_if = optarg; break;
         case 'w': opt_www = optarg; break;
         case 'l': opt_logdir = optarg; break;
         case 't': S.atime_req = atof(optarg); break;
@@ -1280,11 +1126,6 @@ int main(int argc, char **argv)
         pthread_t ht;
         pthread_create(&ht, NULL, http_thread, (void *)(intptr_t)i);
         pthread_detach(ht);
-    }
-    if (opt_mdns && *opt_mdns) {
-        pthread_t mt;
-        pthread_create(&mt, NULL, mdns_thread, NULL);
-        pthread_detach(mt);
     }
     sample_loop();
 
