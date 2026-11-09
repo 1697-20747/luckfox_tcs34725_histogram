@@ -59,13 +59,15 @@ edge; odd pins run down that edge row, even pins down the inner row:
 | TCS34725 breakout | Pico Ultra pin | Signal | |
 |---|---|---|---|
 | VIN | **1** | 3V3 | Breakouts with a regulator also take 5 V; 3V3 is safe for both kinds |
-| GND | **6** | GND | |
+| GND | **9** | GND | Pin 6 is GND too |
 | SCL | **3** | GPIO1_A0 · I2C2_M0_SCL | |
 | SDA | **5** | GPIO1_A1 · I2C2_M0_SDA | |
-| LED | **9** | GND | **Turns the white LED off.** It must be off when measuring light through a filter |
+| LED | — | GND | Short jumper to the breakout's own GND pin (or header pin 6). **Turns the white LED off.** It must be off when measuring light through a filter |
 | INT | | not connected | The logger reads the interrupt flag over I2C instead |
 | 3V3 (output) | | not connected | |
 
+- All four wires go to the edge row of the header (pins 1, 3, 5, 9). Breakout pin order varies between
+  makers: match by the printed labels, not by position.
 - Address **0x29** (fixed). The bus runs at 100 kHz.
 - Breakout boards (Adafruit 1334 and clones) have their own 10 kΩ pull-ups, so no extra resistors are needed.
 - Keep the wires short (under ~20 cm). For a longer run, use twisted pairs (SDA+GND, SCL+GND).
