@@ -40,29 +40,31 @@ For a board without the logger, as a base for other projects, flash the
 The sensor uses the header's **I2C2_M0** pins. In the stock device tree that bus is disabled; the image
 turns it on through Luckfox's own `luckfox-config` (see [Setup](#setup)).
 
-Pins, from Luckfox's pin diagram for the Pico Ultra (`luckfox-config` on the board). They are the top
-of the left-hand header column:
+Pins, from Luckfox's pinout for the Pico Ultra / Ultra W (wiki "Pico Ultra Diagram", checked against
+`luckfox-config`). The sensor goes on the **2×13 header beside the USB-C port** (not the second 2×13
+header by the Ethernet jack). Pin 1 is at the end nearest the USB-C port, on the row along the board's
+edge; odd pins run down that edge row, even pins down the inner row:
 
 ```
-                 Luckfox Pico Ultra (header, top left)
-                        + - + - +
-              3V3   [1] |       | 5V
- I2C2_M0_SCL GPIO1_A0 [2] |       | 5V
- I2C2_M0_SDA GPIO1_A1 [3] |       | GND
-            GPIO1_B0  [4] |       | GPIO1_B2
-              GND   [5] |       | GPIO1_B3
+            Luckfox Pico Ultra, 2×13 header beside USB-C (top rows)
+                               edge  inner
+                           3V3 ─   1    2  ─ 5V
+  I2C2_M0_SCL · GPIO1_A0 (32)  ─   3    4  ─ 5V
+  I2C2_M0_SDA · GPIO1_A1 (33)  ─   5    6  ─ GND
+                GPIO1_B0 (40)  ─   7    8  ─ GPIO1_B2 (42)
+                           GND ─   9   10  ─ GPIO1_B3 (43)
 ```
-(`[n]` = position down the column, not the silkscreen pin number.)
+(32, 33, … are Linux GPIO numbers, not pin numbers.)
 
-| TCS34725 breakout | Luckfox Pico Ultra | |
-|---|---|---|
-| VIN | 3V3 | Breakouts with a regulator also take 5 V; 3V3 is safe for both kinds |
-| GND | GND | |
-| SCL | GPIO1_A0 · I2C2_M0_SCL | |
-| SDA | GPIO1_A1 · I2C2_M0_SDA | |
-| LED | GND | **Turns the white LED off.** It must be off when measuring light through a filter |
-| INT | not connected | The logger reads the interrupt flag over I2C instead |
-| 3V3 (output) | not connected | |
+| TCS34725 breakout | Pico Ultra pin | Signal | |
+|---|---|---|---|
+| VIN | **1** | 3V3 | Breakouts with a regulator also take 5 V; 3V3 is safe for both kinds |
+| GND | **6** | GND | |
+| SCL | **3** | GPIO1_A0 · I2C2_M0_SCL | |
+| SDA | **5** | GPIO1_A1 · I2C2_M0_SDA | |
+| LED | **9** | GND | **Turns the white LED off.** It must be off when measuring light through a filter |
+| INT | | not connected | The logger reads the interrupt flag over I2C instead |
+| 3V3 (output) | | not connected | |
 
 - Address **0x29** (fixed). The bus runs at 100 kHz.
 - Breakout boards (Adafruit 1334 and clones) have their own 10 kΩ pull-ups, so no extra resistors are needed.

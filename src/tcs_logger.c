@@ -1065,7 +1065,7 @@ static void usage(const char *p)
 {
     fprintf(stderr,
             "usage: %s [options]\n"
-            "  --i2c DEV       I2C bus (default /dev/i2c-2: header I2C2_M0, GPIO1_A0 SCL / GPIO1_A1 SDA)\n"
+            "  --i2c DEV       I2C bus (default /dev/i2c-2: header pins 3 SCL (GPIO1_A0) / 5 SDA (GPIO1_A1))\n"
             "  --addr N        sensor address (default 0x29)\n"
             "  --port N        HTTP port (default 8081); repeat for more ports (up to 4)\n"
 
