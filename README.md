@@ -41,12 +41,29 @@ The sensor uses the header's **I2C2_M0** pins. In the stock device tree that bus
 turns it on through Luckfox's own `luckfox-config` (see [Setup](#setup)).
 
 Pins, from Luckfox's pinout for the Pico Ultra / Ultra W (wiki "Pico Ultra Diagram", checked against
-`luckfox-config`). The sensor goes on the **2×13 header beside the USB-C port** (not the second 2×13
-header by the Ethernet jack). Pin 1 is at the end nearest the USB-C port, on the row along the board's
-edge; odd pins run down that edge row, even pins down the inner row:
+`luckfox-config`). Hold the board component side up with the USB-C port pointing away from you. There
+are two 2×13 headers:
+
+- **Header 1 runs down the left edge**, on the Ethernet side. The sensor goes here.
+- **Header 2 runs down the right edge**, on the mic side. It is not used. Its pin 1 is 5V and its
+  pin 2 is 1.8V, so don't mix the two headers up.
+
+On both headers, pin 1 is at the USB-C end. On header 1, odd pins run down the outer (edge) row and
+even pins down the inner row. To check with a meter (board powered, black probe on pin 9): header 1
+pin 1 reads 3.3 V and pin 2 reads 5 V.
 
 ```
-            Luckfox Pico Ultra, 2×13 header beside USB-C (top rows)
+   Top view, USB-C pointing away from you
+          ┌──────────[USB-C]──────────┐
+          │ ■ ·                   ■ · │  ■ = pin 1
+          │ · ·                   · · │
+          │ Header 1         Header 2 │
+          │ (sensor)         (unused) │
+          │ · ·                   · · │
+          │   [Ethernet]       Mic    │
+          └───────────────────────────┘
+
+            Header 1, top rows (pins 1–10)
                                edge  inner
                            3V3 ─   1    2  ─ 5V
   I2C2_M0_SCL · GPIO1_A0 (32)  ─   3    4  ─ 5V
