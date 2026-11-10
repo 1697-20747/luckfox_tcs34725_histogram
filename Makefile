@@ -2,7 +2,7 @@
 # The board binary is built by tools/build.sh (Luckfox SDK toolchain in Docker).
 CC ?= cc
 CFLAGS ?= -O2 -Wall -Wextra -Wno-unused-parameter
-SRC = src/tcs_logger.c src/tcs34725.c src/hist.c
+SRC = src/tcs_logger.c src/tcs34725.c src/as7343.c src/hist.c
 
 all: build/tcs_logger
 

@@ -100,7 +100,7 @@
 <header>
   <div>
     <h1>LUCKFOX · RV1106</h1>
-    <div class="sub">TCS34725 log light histogram · lens filter logger</div>
+    <div class="sub">TCS34725 / AS7343 light logger · lens filter logger</div>
   </div>
   <div id="pill" class="pill"><span class="dot"></span><span id="pillText">Connecting…</span></div>
 </header>
@@ -117,14 +117,17 @@
         Coloured: each dataset of this session. Click a chip to hide or show it.</div>
     </div>
     <div class="card">
-      <h2>Colour curve (estimate) <span class="spacer"></span>
+      <h2><span id="specTitle">Colour curve (estimate)</span> <span class="spacer"></span>
         <label class="small" style="text-transform:none;letter-spacing:0;font-weight:400;color:var(--dim)">
           <input type="checkbox" id="specNorm"> shape only</label></h2>
       <canvas id="spec" height="220"></canvas>
-      <div class="hint">Light across wavelength, estimated from the sensor's three colour channels (blue ≈465 nm,
-        green ≈525 nm, red ≈615 nm; dots are the readings, in counts per ms·gain). The TCS34725 is not a
-        spectrometer: the curve is a smooth fit through three points, good for comparing filters, not
-        for spectral lines. Grey: live. Coloured: dataset means, same colours and chips as above.
+      <div class="hint"><span id="specHint3">Light across wavelength, estimated from the TCS34725's three colour
+        channels (blue ≈465 nm, green ≈525 nm, red ≈615 nm; dots are the readings, in counts per ms·gain).
+        It is not a spectrometer: the curve is a smooth fit through three points, good for comparing
+        filters, not for spectral lines.</span><span id="specHint12" hidden>Light across wavelength from the
+        AS7343's 12 bands, 405 to 855 nm (dots, in counts per ms·gain), joined by a smooth curve. Each band
+        is ~20–40 nm wide, so features narrower than that are smoothed out.</span>
+        Grey: live. Coloured: dataset means, same colours and chips as above.
         "Shape only" scales each curve to its own peak.</div>
     </div>
     <div class="card">
@@ -170,14 +173,14 @@
     <div class="card">
       <h2>Live</h2>
       <div class="big mono">
-        <div><span>Lux</span><b id="lux">–</b></div>
+        <div><span id="luxName">Lux</span><b id="lux">–</b></div>
         <div><span>CCT</span><b id="cct">–</b></div>
       </div>
       <canvas id="bars" height="80" style="margin-top:10px"></canvas>
       <dl class="mono" style="margin-top:8px">
-        <dt>C / R / G / B</dt><dd id="raw">–</dd>
+        <dt id="rawName">C / R / G / B</dt><dd id="raw">–</dd>
         <dt>per ms·gain</dt><dd id="norm">–</dd>
-        <dt>IR estimate</dt><dd id="ir">–</dd>
+        <dt id="irName">IR estimate</dt><dd id="ir">–</dd>
         <dt>Range</dt><dd id="range">–</dd>
       </dl>
     </div>
@@ -284,6 +287,7 @@
   const decade = (d) => { const v = 10 ** d; return v >= 1000 ? v / 1000 + 'k' : String(v); };
 
   function drawBars(s) {
+    if (s.bands_n) return drawBands(s);
     const [ctx, w, h] = canvas('bars');
     const ch = [['C', s.c, '--ch-c'], ['R', s.r, '--ch-r'], ['G', s.g, '--ch-g'], ['B', s.b, '--ch-b']];
     // relative to the brightest channel (the colour balance); "% of full" is in the text below
@@ -295,6 +299,37 @@
       ctx.fillStyle = css('--dim');
       ctx.fillText(n, i * bw + bw / 2 - 3, h - 2);
     });
+  }
+
+  function drawBands(s) {   // AS7343: one bar per band, in its own colour
+    const [ctx, w, h] = canvas('bars');
+    const v = s.bands, n = v.length, top = Math.max(...v, 1), bw = w / n;
+    v.forEach((c, i) => {
+      const nm = s.bands_nm[i], bh = (h - 16) * c / top;
+      ctx.fillStyle = nm > 700 ? css('--dim') : wlColor(nm);
+      ctx.fillRect(i * bw + 2, h - 14 - bh, bw - 4, bh);
+      if (i % 2 === 0 || n <= 8) { ctx.fillStyle = css('--dim'); ctx.fillText(String(nm), i * bw, h - 2); }
+    });
+  }
+
+  // sensor-specific labels and gain list (TCS34725 or AS7343)
+  let sensorShown = '';
+  function setSensor(s) {
+    if (!s.sensor || s.sensor === sensorShown) return;
+    sensorShown = s.sensor;
+    const as = s.sensor === 'as7343';
+    $('luxName').textContent = as ? 'Light (rel.)' : 'Lux';
+    $('rawName').textContent = as ? 'VIS / 600 / 515 / 475' : 'C / R / G / B';
+    $('irName').textContent = as ? 'NIR 855 nm' : 'IR estimate';
+    $('specTitle').textContent = as ? 'Spectrum (AS7343, 12 bands)' : 'Colour curve (estimate)';
+    $('specHint3').hidden = as; $('specHint12').hidden = !as;
+    LMAX = as ? 880 : 700;
+    if (s.gains) {
+      const cur = $('gain').value;
+      setHTML($('gain'), s.gains.map((g) => '<option>' + g + '</option>').join(''));
+      $('gain').value = s.gains.includes(+cur) ? cur : String(s.gain_req);
+    }
+    settingsShown = false;
   }
 
   function drawStrip() {
@@ -360,7 +395,7 @@
         ctx.lineTo(pad + nb * bw, yv(0)); ctx.stroke(); ctx.lineWidth = 1;
       }
     });
-    ctx.fillStyle = css('--dim'); ctx.fillText('lux', w - 22, h - 4);
+    ctx.fillStyle = css('--dim'); ctx.fillText(sensorShown === 'as7343' ? 'rel.' : 'lux', w - 26, h - 4);
     setHTML($('legend'), all.map((s) => '<span class="chip' + (hidden.has(s.key) ? ' off' : '') + '" data-ds="' + s.key + '" title="' + esc(s.name) + '">' +
       '<i style="background:' + s.col + '"></i>' + esc(s.name) + ' · n=' + s.hist.n +
       (s.hist.under + s.hist.over ? ' <span class="warntext">(' + (s.hist.under + s.hist.over) + ' off-scale)</span>' : '') + '</span>').join(''));
@@ -369,14 +404,15 @@
   // ---- colour curve: each channel as a Gaussian at its peak wavelength,
   // width roughly as in the TCS34725 datasheet responsivity plot ----
   const CH = [['b', 465, 38], ['g', 525, 40], ['r', 615, 38]];
-  const LMIN = 400, LMAX = 700;
+  const LMIN = 400;
+  let LMAX = 700;   // 880 with the AS7343 (F8 745, NIR 855 nm)
   let liveRGB = null;
   function wlColor(l) {   // approximate display colour of a wavelength
     let r = 0, g = 0, b = 0;
     if (l < 440) { r = (440 - l) / 40; b = 1; } else if (l < 490) { g = (l - 440) / 50; b = 1; }
     else if (l < 510) { g = 1; b = (510 - l) / 20; } else if (l < 580) { r = (l - 510) / 70; g = 1; }
     else if (l < 645) { r = 1; g = (645 - l) / 65; } else r = 1;
-    const f = l < 420 ? 0.3 + 0.7 * (l - 400) / 20 : l > 680 ? 0.3 + 0.7 * (700 - l) / 20 : 1;
+    const f = l < 420 ? 0.3 + 0.7 * (l - 400) / 20 : l > 680 ? Math.max(0.15, 0.3 + 0.7 * (700 - l) / 20) : 1;
     return 'rgb(' + [r, g, b].map((v) => Math.round(255 * Math.pow(v * f, 0.8))).join(',') + ')';
   }
   // bump heights chosen so the curve passes through the three readings
@@ -389,7 +425,24 @@
     const y = CH.map(([k]) => m[k] || 0);
     return CH.map((_, j) => Math.max(0, det3(GM.map((row, i) => row.map((v, c) => (c === j ? y[i] : v)))) / GD));
   }
-  function curve(m, l) { const A = m._a || (m._a = amps(m)); return CH.reduce((s, _, j) => s + A[j] * G(l, j), 0); }
+  function curve3(m, l) { const A = m._a || (m._a = amps(m)); return CH.reduce((s, _, j) => s + A[j] * G(l, j), 0); }
+  // AS7343: smooth (monotone cubic) curve through the measured bands
+  let bandsNm = null;
+  function curveBands(v, l) {
+    const x = bandsNm, n = x.length;
+    if (l <= x[0]) return v[0];
+    if (l >= x[n - 1]) return v[n - 1];
+    let i = 0;
+    while (l > x[i + 1]) i++;
+    const d = (k) => (v[k + 1] - v[k]) / (x[k + 1] - x[k]);
+    const tan = (k) => k === 0 ? d(0) : k === n - 1 ? d(n - 2) : (d(k - 1) * d(k) <= 0 ? 0 : (d(k - 1) + d(k)) / 2);
+    const h = x[i + 1] - x[i], t = (l - x[i]) / h, t2 = t * t, t3 = t2 * t;
+    let m0 = tan(i), m1 = tan(i + 1);
+    const dk = d(i);
+    if (dk === 0) { m0 = 0; m1 = 0; } else { const a = m0 / dk, b = m1 / dk, r = a * a + b * b; if (r > 9) { m0 *= 3 / Math.sqrt(r); m1 *= 3 / Math.sqrt(r); } }
+    return (2 * t3 - 3 * t2 + 1) * v[i] + (t3 - 2 * t2 + t) * h * m0 + (-2 * t3 + 3 * t2) * v[i + 1] + (t3 - t2) * h * m1;
+  }
+  function curve(m, l) { return m.bands && bandsNm ? Math.max(0, curveBands(m.bands, l)) : curve3(m, l); }
   function drawSpec(H) {
     const [ctx, w, h] = canvas('spec');
     const pad = 40, band = 8, base = h - 18 - band - 4;
@@ -397,7 +450,7 @@
     if (liveRGB && !hidden.has('live')) series.push({ col: css('--dim'), m: liveRGB, live: true });
     (H ? H.datasets : []).forEach((d) => { if (d.hist.n && !hidden.has(String(d.dataset))) series.push({ col: colorOf(d.dataset), m: d.mean }); });
     const norm = $('specNorm').checked;
-    const peak = (m) => Math.max(...Array.from({ length: 61 }, (_, i) => curve(m, LMIN + i * 5)), 1e-12);
+    const peak = (m) => Math.max(...Array.from({ length: (LMAX - LMIN) / 5 + 1 }, (_, i) => curve(m, LMIN + i * 5)), 1e-12);
     let ymax = norm ? 1 : Math.max(1e-9, ...series.map((s) => peak(s.m)));
     const x = (l) => pad + (l - LMIN) / (LMAX - LMIN) * (w - pad - 4);
     const yv = (v) => base - v / ymax * (base - 8);
@@ -419,7 +472,8 @@
       ctx.beginPath();
       for (let l = LMIN; l <= LMAX; l += 2) { const v = curve(s.m, l) * k; l === LMIN ? ctx.moveTo(x(l), yv(v)) : ctx.lineTo(x(l), yv(v)); }
       ctx.stroke(); ctx.setLineDash([]); ctx.lineWidth = 1;
-      CH.forEach(([c, l]) => { ctx.beginPath(); ctx.arc(x(l), yv(s.m[c] * k), 3, 0, 7); ctx.fill(); });
+      if (s.m.bands && bandsNm) bandsNm.forEach((l, i) => { if (l <= LMAX) { ctx.beginPath(); ctx.arc(x(l), yv(s.m.bands[i] * k), 3, 0, 7); ctx.fill(); } });
+      else CH.forEach(([c, l]) => { ctx.beginPath(); ctx.arc(x(l), yv(s.m[c] * k), 3, 0, 7); ctx.fill(); });
     });
   }
 
@@ -456,7 +510,8 @@
     const r = s.rec;
     if (!s.ok) setPill('bad', 'Sensor: ' + s.error);
     else if (r.active) setPill('rec', 'Recording #' + r.dataset + ': ' + r.label);
-    else setPill('live', 'Live · ' + s.sensor_id + (s.sim ? ' (sim)' : ''));
+    else setPill('live', 'Live · ' + (s.sensor || '').toUpperCase() + ' ' + s.sensor_id + (s.sim ? ' (sim)' : ''));
+    setSensor(s);
 
     if (s.session !== session) { session = s.session; hidden.clear(); refIdx = null; loadSessions(); }
     $('sessName').textContent = s.session || '–';
@@ -481,7 +536,8 @@
       $('ir').textContent = fmt(s.ir, 0);
       $('range').innerHTML = s.saturated ? '<span class="badtext">SATURATED</span>'
         : Math.round(100 * s.c / Math.max(s.sat_level, 1)) + '% of full · ' + s.atime_ms + ' ms ' + s.gain + 'x';
-      liveRGB = { r: s.r_n, g: s.g_n, b: s.b_n };   // new object: fit recomputed
+      liveRGB = { r: s.r_n, g: s.g_n, b: s.b_n, bands: s.bands_n };   // new object: fit recomputed
+      if (s.bands_nm) bandsNm = s.bands_nm;
       drawBars(s); drawStrip();
     }
 

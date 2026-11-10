@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-11-10 (later) — AS7343 spectral sensor, either chip
+
+- `src/as7343.[ch]`: AS7343 driver (12 bands 405–855 nm via auto-SMUX 18, clear, LED driver) and
+  simulator. The logger auto-detects the fitted chip (AS7343 at 0x39, then TCS34725 at 0x29;
+  `--sensor` forces one). CSV and `datasets.tsv` gain per-band columns with the AS7343; existing
+  columns keep their meaning (c/r/g/b mapped to clear and the nearest bands).
+- Page: with the AS7343 the curve card becomes the measured 12-band spectrum (400–880 nm), the Live
+  bars show the bands in their colours, the gain list is 1/4/16/64/256, lux is labelled relative, and
+  the LED switch drives the chip's LED. With the TCS34725 nothing changes.
+- `check_board.sh` looks for both chips. Tested with both simulators on the Mac; the AS7343 driver is
+  untested on hardware (no chip yet).
+
 ## 2026-11-10 — breakout LED switch
 
 - `tcs_logger --led-gpio N [--led on|off]`: the breakout's LED pin wired to a header GPIO. The page

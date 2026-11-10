@@ -12,7 +12,7 @@ set -e
 TC=/sdk/luckfox-pico/tools/linux/toolchain/arm-rockchip830-linux-uclibcgnueabihf/bin/arm-rockchip830-linux-uclibcgnueabihf
 cd /src
 ${TC}-gcc -O2 -Wall -Wextra -Wno-unused-parameter -static \
-  -o build/board/tcs_logger src/tcs_logger.c src/tcs34725.c src/hist.c -lpthread -lm
+  -o build/board/tcs_logger src/tcs_logger.c src/tcs34725.c src/as7343.c src/hist.c -lpthread -lm
 ${TC}-strip build/board/tcs_logger
 '
 ls -la "$ROOT/build/board/tcs_logger"

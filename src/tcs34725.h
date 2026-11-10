@@ -52,6 +52,10 @@ typedef struct {
     double lux;
     double cct;            /* kelvin, 0 if not computable */
     int saturated;
+    /* AS7343 only (nb = 12; 0 for the TCS34725): bands in wavelength order */
+    int nb;
+    uint16_t band[12];
+    double bandn[12];      /* counts / (ms * gain) */
 } tcs_sample;
 
 int  tcs_open(tcs_dev *d, const char *i2c_dev, int addr);  /* 0 ok, -1 error (errno) */

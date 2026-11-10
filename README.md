@@ -1,7 +1,7 @@
 # luckfox_tcs34725_histogram
 
-A light logger for a **Luckfox Pico Ultra** (RV1106G3) with an **ams TCS34725** RGB + clear light sensor.
-It records the live sensor output to CSV files, keeps a **log-binned light histogram**, and serves a
+A light logger for a **Luckfox Pico Ultra** (RV1106G3) with an **ams TCS34725** RGB + clear light sensor
+or an **ams OSRAM AS7343** 14-channel spectral sensor, whichever is fitted (detected at start-up). It records the live sensor output to CSV files, keeps a **log-binned light histogram**, and serves a
 small web page from the board. The goal is to compare lens filters under the same light: label each
 recording on the page in your own words (e.g. "glasses lens, not blue filter"), record as many datasets
 as you like in a session, then analyse them on the Mac.
@@ -11,7 +11,7 @@ and viewed over the **USB cable**. Build tooling, code style and the web page's 
 from [`luckfox_buildroot_yolo`](../luckfox_buildroot_yolo), which this project does not modify.
 
 ```
-TCS34725 ──I2C2 (0x29)──► tcs_logger (one static binary on the board)
+TCS34725 (0x29) or AS7343 (0x39) ──I2C2──► tcs_logger (one static binary on the board)
                             ├─ sample at the end of every integration (AINT flag)
                             ├─ lux + CCT (ams DN40), counts normalised per ms·gain
                             ├─ log lux histogram: live + one per dataset
@@ -260,6 +260,28 @@ with its datasets and histograms reloaded.
 5. Recommended: record the reference again at the end. If the two runs agree, the light was stable.
 6. The **Datasets** table shows the transmission percentages right away. For the full analysis, see below.
 
+## Which sensor
+
+The logger works with either chip and finds it by itself at start-up: it tries an **AS7343 at 0x39**
+first, then a **TCS34725 at 0x29**, and uses whichever answers (`--sensor tcs34725|as7343` forces one).
+The page header shows which one it found. Both use the same four wires (3V3 pin 1, SCL pin 3, SDA pin 5,
+GND pin 9). Swap chips with the board off; the logger picks the new one at the next start.
+
+| | TCS34725 | AS7343 |
+|---|---|---|
+| Channels | clear, red, green, blue | 12 bands 405–855 nm (F1 405, F2 425, FZ 450, F3 475, F4 515, F5 550, FY 555, FXL 600, F6 640, F7 690, F8 745, NIR 855) + clear + flicker |
+| Page curve | colour curve fitted through 3 points | measured 12-band spectrum, 400–880 nm |
+| Lux | ams DN40 formula | photopic-weighted sum of the bands, **uncalibrated (relative)**, shown as "Light (rel.)" |
+| Gain | 1, 4, 16, 60 | 1, 4, 16, 64, 256 |
+| One reading | one integration | three integrations (the chip reads 6 channels at a time) |
+| LED | breakout LED pin → header pin 7 (`--led-gpio 40`) | the chip's own LED driver, over I2C; pin 7 not used |
+
+With the AS7343 the CSV columns `c r g b` hold the clear channel and the bands nearest the TCS34725's
+(FXL 600, F4 515, F3 475 nm) and `ir` the NIR band, so the analysis scripts keep working; the 12 bands
+follow as extra columns (`f405 … nir855` raw, `f405_n … nir855_n` per ms·gain), and `datasets.tsv`
+gets the per-band means. **The AS7343 driver is written from the datasheet and tested only against the
+simulator** (`make sim` with `--sensor as7343`) until a chip is fitted.
+
 ## Data
 
 ```
@@ -281,6 +303,7 @@ Each dataset file starts with its label and metadata:
 # session=session-001_20261030-101500
 # dataset=2
 # label=glasses lens, not blue filter
+# sensor=tcs34725
 # sensor_id=0x44
 # started_utc=2026-10-30T10:16:12Z
 # duration_s=60
@@ -296,6 +319,7 @@ t_unix,t_rel_s,seq,dataset,label,atime_ms,gain,c,r,g,b,c_n,r_n,g_n,b_n,ir,lux,cc
 | `ir` | infrared estimate, (R+G+B−C)/2 |
 | `lux`, `cct_k` | ams DN40 formulas, coefficients for an uncovered sensor. With a filter in front they are relative values, not calibrated lux |
 | `saturated` | 1 if the clear channel hit full scale (dropped by the analysis) |
+| `f405 … nir855`, `f405_n … nir855_n` | AS7343 only: the 12 bands, raw and per ms·gain (see [Which sensor](#which-sensor)) |
 
 `_hist.csv` holds the log lux histogram (`lo_lux,hi_lux,count`, with under- and over-range rows). The
 dataset file is flushed after every row and synced to eMMC every 5 s, so a power cut loses at most a few
@@ -342,13 +366,17 @@ make sim
 `make sim` runs the logger with a simulated sensor at http://localhost:8081/, with sessions in
 `data/sim/`. In simulation each label gets its own made-up filter (a label containing "no filter",
 "none", "open" or "bare" gets none, and one containing "blue" cuts blue strongly), so the whole path can
-be tested end to end.
+be tested end to end. For the AS7343:
+```bash
+./build/tcs_logger --sim --sensor as7343 --www www --logdir data/sim
+```
 
 ## Layout
 
 | Path | |
 |---|---|
-| `src/tcs34725.[ch]` | sensor driver (i2c-dev), DN40 lux/CCT, saturation, simulator |
+| `src/tcs34725.[ch]` | TCS34725 driver (i2c-dev), DN40 lux/CCT, saturation, simulator |
+| `src/as7343.[ch]` | AS7343 driver (i2c-dev, auto-SMUX 18 channels), LED, simulator |
 | `src/hist.[ch]` | log-binned histogram |
 | `src/tcs_logger.c` | sampling loop, sessions and datasets, HTTP server and JSON API |
 | `www/index.html` | the page (self-contained; works offline over USB) |
@@ -365,7 +393,7 @@ be tested end to end.
 | `/api/hist`, `/api/hist/reset` | live histogram, and every dataset of the session (histogram + means) |
 | `/api/start?label=<text>&seconds=60`, `/api/stop` | start a new dataset / stop it |
 | `/api/session/new` | stop any recording and start a new session |
-| `/api/settings?gain=16&atime_ms=153.6&autogain=0` | sensor settings |
+| `/api/settings?gain=16&atime_ms=153.6&autogain=0&led=0` | sensor settings, LED |
 | `/api/sessions` | every session and its datasets |
 | `/files/<session>/<file>`, `/files/<session>/all.csv` | download a dataset, or a whole session as one CSV |
 | `/api/time?epoch_ms=…` | the page sets the board clock (no RTC battery); ignored while recording |
@@ -384,3 +412,11 @@ Options: `tcs_logger --help`. `deploy.sh` keeps the board's copy unless run with
   it polls that flag and clears it after each read. The INT pin is not used.
 - The first sample after any change of settings is discarded, because it mixes the old and new settings.
 - References: ams TCS3472 datasheet (TCS34725), ams DN40 "Lux and CCT calculations using ams colour sensors".
+
+AS7343:
+- Integration is (ATIME+1) × (ASTEP+1) × 2.78 µs; the logger fixes ASTEP at 999 (2.78 ms steps) and sets
+  ATIME from the chosen time. Full scale is (ATIME+1) × 1000 counts, capped at 65535.
+- Auto-SMUX 18-channel mode: one reading is three integrations of six channels; reading ASTATUS
+  latches all 18 results, which are read in one block. New data is signalled the same way as on the
+  TCS34725 (spectral interrupt, persistence 0, AINT polled and cleared).
+- References: ams OSRAM AS7343 datasheet; SparkFun AS7343 Arduino library (register cross-check).
