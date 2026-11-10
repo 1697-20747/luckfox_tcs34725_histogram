@@ -79,12 +79,17 @@ pin 1 reads 3.3 V and pin 2 reads 5 V.
 | GND | **9** | GND | Pin 6 is GND too |
 | SCL | **3** | GPIO1_A0 · I2C2_M0_SCL | |
 | SDA | **5** | GPIO1_A1 · I2C2_M0_SDA | |
-| LED | — | GND | Short jumper to the breakout's own GND pin (or header pin 6). **Turns the white LED off.** It must be off when measuring light through a filter |
+| LED | **7** | GPIO1_B0 | Lets the page switch the breakout's white LED (**Breakout LED** in the Sensor box; it starts off). Keep it off when measuring light through a filter: its light bounces back into the sensor. Without a wire to pin 7, jumper LED to GND instead (see below) |
 | INT | | not connected | The logger reads the interrupt flag over I2C instead |
 | 3V3 (output) | | not connected | |
 
-- All four wires go to the edge row of the header (pins 1, 3, 5, 9). Breakout pin order varies between
+- All five wires go to the edge row of header 1 (pins 1, 3, 5, 7, 9). Breakout pin order varies between
   makers: match by the printed labels, not by position.
+- The LED pin is pulled up on the breakout, so the LED is on until the logger starts and sets pin 7
+  low (a few seconds after boot). The setting is `--led-gpio 40` in `/root/tcs_logger/tcs_logger.env`
+  (40 is GPIO1_B0's Linux GPIO number). Each recording's CSV header says `# led=on` or `# led=off`.
+- No LED control wanted: tie LED to GND (a short jumper to the breakout's own GND pin) and **remove
+  `--led-gpio 40`** from `tcs_logger.env`. Otherwise "LED on" would drive pin 7 high straight into GND.
 - Address **0x29** (fixed). The bus runs at 100 kHz.
 - Breakout boards (Adafruit 1334 and clones) have their own 10 kΩ pull-ups, so no extra resistors are needed.
 - Keep the wires short (under ~20 cm). For a longer run, use twisted pairs (SDA+GND, SCL+GND).

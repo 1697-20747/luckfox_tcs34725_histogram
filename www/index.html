@@ -60,6 +60,7 @@
   .big span { display: block; font-size: 11px; color: var(--dim); }
   .big b { font-size: 22px; font-weight: 600; }
   .row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+  .row[hidden] { display: none; }
   .row > label { color: var(--dim); font-size: 12px; min-width: 64px; }
   .row button { flex: 1; }
   .spacer { flex: 1; }
@@ -181,6 +182,7 @@
           <option value="614.4">614 ms</option>
         </select></div>
       <div class="row"><label>Auto-gain</label><input type="checkbox" id="autogain"></div>
+      <div class="row" id="ledRow" hidden><label>Breakout LED</label><input type="checkbox" id="led"></div>
       <div class="hint">For comparing filters keep gain and integration fixed if the light allows.
         Counts are logged normalised per ms·gain either way.</div>
     </div>
@@ -237,6 +239,7 @@
   $('gain').onchange = () => api('/api/settings?gain=' + $('gain').value);
   $('atime').onchange = () => api('/api/settings?atime_ms=' + $('atime').value);
   $('autogain').onchange = () => api('/api/settings?autogain=' + ($('autogain').checked ? 1 : 0));
+  $('led').onchange = () => api('/api/settings?led=' + ($('led').checked ? 1 : 0));
   $('histReset').onclick = async () => { const H = await api('/api/hist/reset'); if (H) { lastH = H; drawHist(H); } };
   // pointerdown, not click: the legend and table are redrawn every second
   $('legend').onpointerdown = (e) => {
@@ -396,6 +399,8 @@
       $('autogain').checked = !!s.autogain; settingsShown = true;
     }
     if (s.autogain) $('gain').value = String(s.gain_req);
+    $('ledRow').hidden = !(s.led >= 0);
+    if (s.led >= 0 && document.activeElement !== $('led')) $('led').checked = !!s.led;
 
     if (s.seq !== lastSeq && s.seq > 0) {
       lastSeq = s.seq;

@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-11-10 — breakout LED switch
+
+- `tcs_logger --led-gpio N [--led on|off]`: the breakout's LED pin wired to a header GPIO. The page
+  gets a **Breakout LED** switch (Sensor box; `/api/settings?led=0|1`, `led` in `/api/live`: -1 = not
+  controlled). Each recording's CSV header records `# led=…`. Default wiring is now LED → header 1
+  pin 7 (GPIO1_B0, Linux GPIO 40), and `tcs_logger.env` sets `--led-gpio 40`; the LED starts off.
+- README: header orientation corrected (the sensor header runs down the left edge, Ethernet side).
+- Tested with `--sim` on the Mac (switch, API, CSV header). Not yet tested on the board.
+
 ## 2026-11-07 (evening) — plug and play over USB
 
 - Any laptop with default network settings can reach the board over USB: the image runs a DHCP server

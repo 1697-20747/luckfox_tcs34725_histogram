@@ -65,6 +65,8 @@ static int n_ports = 0;              /* --port given n times; 0: just 8081 */
 static const char *opt_www = "/root/tcs_logger/www";
 static const char *opt_logdir = "/userdata/tcs_logs";
 static int opt_sim = 0;
+static int opt_led_gpio = -1;        /* Linux GPIO number wired to the breakout's LED pin; -1: none */
+static int opt_led_on = 0;           /* state at start (--led on|off) */
 
 /* ---- shared state (S.mu guards everything below it) -------------------- */
 typedef struct {
@@ -104,7 +106,9 @@ static struct {
     double rec_t0;      /* monotonic seconds at start */
     double rec_duration;/* seconds, 0 = until stopped */
     double rec_last_sync;
-} S = {.mu = PTHREAD_MUTEX_INITIALIZER, .atime_req = 100.8, .gain_req = 4, .rec_ds = -1};
+
+    int led;            /* -1: not controlled (no --led-gpio), else 0/1 */
+} S = {.mu = PTHREAD_MUTEX_INITIALIZER, .atime_req = 100.8, .gain_req = 4, .rec_ds = -1, .led = -1};
 
 static volatile sig_atomic_t quit;
 
@@ -442,8 +446,9 @@ static int rec_start_locked(const char *label_in, double duration, char *err, si
     S.rec_duration = duration > 0 ? duration : 0;
 
     fprintf(S.rec, "# tcs_logger %s\n# session=%s\n# dataset=%d\n# label=%s\n# sensor_id=0x%02X%s\n"
-                   "# started_utc=%s\n# duration_s=%g\n# c_n..b_n are counts/(ms*gain); lux/cct by ams DN40 (open air)\n",
-            VERSION, S.session, d->idx, label, S.dev.id, S.dev.sim ? " (simulated)" : "", d->started, S.rec_duration);
+                   "# started_utc=%s\n# duration_s=%g\n# led=%s\n# c_n..b_n are counts/(ms*gain); lux/cct by ams DN40 (open air)\n",
+            VERSION, S.session, d->idx, label, S.dev.id, S.dev.sim ? " (simulated)" : "", d->started, S.rec_duration,
+            S.led < 0 ? "not controlled" : S.led ? "on" : "off");
     fprintf(S.rec, "t_unix,t_rel_s,seq,dataset,label,atime_ms,gain,c,r,g,b,c_n,r_n,g_n,b_n,ir,lux,cct_k,saturated\n");
     fflush(S.rec);
     index_write_locked();   /* listed even if the board loses power mid-recording */
@@ -662,6 +667,52 @@ static int qparam(const char *q, const char *key, char *out, size_t outlen)
     return 0;
 }
 
+/* ---- breakout LED on a GPIO (optional) ----------------------------------
+ * The breakout's LED pin is pulled up on the breakout (LED on). Wired to a
+ * header GPIO instead of GND, low turns the LED off and high turns it on.
+ * Uses the sysfs GPIO interface; with --sim the state is only remembered. */
+static int write_str(const char *path, const char *v)
+{
+    FILE *f = fopen(path, "w");
+    if (!f) return -1;
+    int ok = fputs(v, f) >= 0;
+    return (fclose(f) == 0 && ok) ? 0 : -1;
+}
+
+static int led_init(void)
+{
+    if (opt_led_gpio < 0) return 0;
+    S.led = opt_led_on;
+    if (opt_sim) return 0;
+    char p[64], n[16];
+    snprintf(p, sizeof p, "/sys/class/gpio/gpio%d/value", opt_led_gpio);
+    if (access(p, F_OK) != 0) {
+        snprintf(n, sizeof n, "%d", opt_led_gpio);
+        write_str("/sys/class/gpio/export", n);
+    }
+    snprintf(p, sizeof p, "/sys/class/gpio/gpio%d/direction", opt_led_gpio);
+    /* "high"/"low": output, set in one step without a glitch */
+    if (write_str(p, opt_led_on ? "high" : "low") < 0) {
+        fprintf(stderr, "tcs_logger: LED on GPIO %d: cannot set %s: %s\n", opt_led_gpio, p, strerror(errno));
+        S.led = -1;
+        return -1;
+    }
+    fprintf(stderr, "tcs_logger: LED on GPIO %d, %s\n", opt_led_gpio, opt_led_on ? "on" : "off");
+    return 0;
+}
+
+static int led_set_locked(int on)   /* caller holds S.mu */
+{
+    if (S.led < 0) return -1;
+    if (!opt_sim) {
+        char p[64];
+        snprintf(p, sizeof p, "/sys/class/gpio/gpio%d/value", opt_led_gpio);
+        if (write_str(p, on ? "1" : "0") < 0) return -1;
+    }
+    S.led = on;
+    return 0;
+}
+
 static void json_counts(sbuf *b, const hist_t *h)
 {
     sb_printf(b, "{\"n\":%ld,\"under\":%ld,\"over\":%ld,\"counts\":[", h->n, h->under, h->over);
@@ -697,7 +748,7 @@ static void api_live(int fd)
     } else {
         sb_printf(&b, "\"rec\":{\"active\":0},");
     }
-    sb_printf(&b, "\"board_time\":%.3f}", real_now());
+    sb_printf(&b, "\"led\":%d,\"board_time\":%.3f}", S.led, real_now());
     pthread_mutex_unlock(&S.mu);
     respond_json(fd, &b);
     free(b.p);
@@ -842,6 +893,10 @@ static void api_settings(int fd, const char *q)
         S.reconfig = 1;
     }
     if (qparam(q, "autogain", v, sizeof v)) S.autogain = atoi(v) != 0;
+    if (qparam(q, "led", v, sizeof v)) {
+        if (S.led < 0) { pthread_mutex_unlock(&S.mu); respond_err(fd, 400, "no LED GPIO set (--led-gpio)"); return; }
+        if (led_set_locked(atoi(v) != 0) < 0) { pthread_mutex_unlock(&S.mu); respond_err(fd, 500, "cannot set the LED GPIO"); return; }
+    }
     pthread_mutex_unlock(&S.mu);
     api_live(fd);
 }
@@ -1074,6 +1129,9 @@ static void usage(const char *p)
             "  --atime MS      integration time, 2.4..614.4 ms (default 100.8)\n"
             "  --gain N        1, 4, 16 or 60 (default 4)\n"
             "  --autogain      step the gain to stay in range\n"
+            "  --led-gpio N    the breakout's LED pin is wired to Linux GPIO N (header 1 pin 7 = 40);\n"
+            "                  the page then has an LED switch. Default: none (LED pin tied to GND)\n"
+            "  --led on|off    LED state at start with --led-gpio (default off)\n"
             "  --sim           simulated sensor (no hardware; runs on a Mac)\n", p);
 }
 
@@ -1082,6 +1140,7 @@ int main(int argc, char **argv)
     static const struct option lo[] = {
         {"i2c", 1, 0, 'i'}, {"addr", 1, 0, 'a'}, {"port", 1, 0, 'p'}, {"www", 1, 0, 'w'},
         {"logdir", 1, 0, 'l'}, {"atime", 1, 0, 't'}, {"gain", 1, 0, 'g'}, {"autogain", 0, 0, 'A'},
+        {"led-gpio", 1, 0, 'L'}, {"led", 1, 0, 'E'},
         {"sim", 0, 0, 's'}, {"help", 0, 0, 'h'}, {0, 0, 0, 0}};
     int c;
     while ((c = getopt_long(argc, argv, "h", lo, NULL)) != -1) {
@@ -1098,6 +1157,12 @@ int main(int argc, char **argv)
         case 'g': S.gain_req = atoi(optarg); break;
         case 'A': S.autogain = 1; break;
         case 's': opt_sim = 1; break;
+        case 'L': opt_led_gpio = atoi(optarg); break;
+        case 'E':
+            if (!strcmp(optarg, "on")) opt_led_on = 1;
+            else if (!strcmp(optarg, "off")) opt_led_on = 0;
+            else { usage(argv[0]); return 2; }
+            break;
         default: usage(argv[0]); return c == 'h' ? 0 : 2;
         }
     }
@@ -1115,6 +1180,7 @@ int main(int argc, char **argv)
     S.dev.fd = -1;
     hist_reset(&S.live);
     mkdir_p(opt_logdir);
+    led_init();   /* early: the LED is on (pulled up) until this runs */
 
     /* resume the newest session, or start the first one */
     char last[256] = "", err[700];
