@@ -117,6 +117,17 @@
         Coloured: each dataset of this session. Click a chip to hide or show it.</div>
     </div>
     <div class="card">
+      <h2>Colour curve (estimate) <span class="spacer"></span>
+        <label class="small" style="text-transform:none;letter-spacing:0;font-weight:400;color:var(--dim)">
+          <input type="checkbox" id="specNorm"> shape only</label></h2>
+      <canvas id="spec" height="220"></canvas>
+      <div class="hint">Light across wavelength, estimated from the sensor's three colour channels (blue ≈465 nm,
+        green ≈525 nm, red ≈615 nm; dots are the readings, in counts per ms·gain). The TCS34725 is not a
+        spectrometer: the curve is a smooth fit through three points, good for comparing filters, not
+        for spectral lines. Grey: live. Coloured: dataset means, same colours and chips as above.
+        "Shape only" scales each curve to its own peak.</div>
+    </div>
+    <div class="card">
       <h2>Lux, last 5 minutes (log)</h2>
       <canvas id="strip" height="150"></canvas>
     </div>
@@ -247,7 +258,7 @@
     if (!chip) return;
     const k = chip.dataset.ds;
     hidden.has(k) ? hidden.delete(k) : hidden.add(k);
-    if (lastH) drawHist(lastH);
+    if (lastH) { drawHist(lastH); drawSpec(lastH); }
   };
   $('cmp').onpointerdown = (e) => {
     const b = e.target.closest('[data-ref]');
@@ -355,6 +366,63 @@
       (s.hist.under + s.hist.over ? ' <span class="warntext">(' + (s.hist.under + s.hist.over) + ' off-scale)</span>' : '') + '</span>').join(''));
   }
 
+  // ---- colour curve: each channel as a Gaussian at its peak wavelength,
+  // width roughly as in the TCS34725 datasheet responsivity plot ----
+  const CH = [['b', 465, 38], ['g', 525, 40], ['r', 615, 38]];
+  const LMIN = 400, LMAX = 700;
+  let liveRGB = null;
+  function wlColor(l) {   // approximate display colour of a wavelength
+    let r = 0, g = 0, b = 0;
+    if (l < 440) { r = (440 - l) / 40; b = 1; } else if (l < 490) { g = (l - 440) / 50; b = 1; }
+    else if (l < 510) { g = 1; b = (510 - l) / 20; } else if (l < 580) { r = (l - 510) / 70; g = 1; }
+    else if (l < 645) { r = 1; g = (645 - l) / 65; } else r = 1;
+    const f = l < 420 ? 0.3 + 0.7 * (l - 400) / 20 : l > 680 ? 0.3 + 0.7 * (700 - l) / 20 : 1;
+    return 'rgb(' + [r, g, b].map((v) => Math.round(255 * Math.pow(v * f, 0.8))).join(',') + ')';
+  }
+  // bump heights chosen so the curve passes through the three readings
+  // (the bumps overlap); solved by Cramer's rule, negatives clipped to 0
+  const G = (l, j) => Math.exp(-0.5 * ((l - CH[j][1]) / CH[j][2]) ** 2);
+  const det3 = (M) => M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0])
+    + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
+  const GM = CH.map(([, l]) => CH.map((_, j) => G(l, j))), GD = det3(GM);
+  function amps(m) {
+    const y = CH.map(([k]) => m[k] || 0);
+    return CH.map((_, j) => Math.max(0, det3(GM.map((row, i) => row.map((v, c) => (c === j ? y[i] : v)))) / GD));
+  }
+  function curve(m, l) { const A = m._a || (m._a = amps(m)); return CH.reduce((s, _, j) => s + A[j] * G(l, j), 0); }
+  function drawSpec(H) {
+    const [ctx, w, h] = canvas('spec');
+    const pad = 40, band = 8, base = h - 18 - band - 4;
+    const series = [];
+    if (liveRGB && !hidden.has('live')) series.push({ col: css('--dim'), m: liveRGB, live: true });
+    (H ? H.datasets : []).forEach((d) => { if (d.hist.n && !hidden.has(String(d.dataset))) series.push({ col: colorOf(d.dataset), m: d.mean }); });
+    const norm = $('specNorm').checked;
+    const peak = (m) => Math.max(...Array.from({ length: 61 }, (_, i) => curve(m, LMIN + i * 5)), 1e-12);
+    let ymax = norm ? 1 : Math.max(1e-9, ...series.map((s) => peak(s.m)));
+    const x = (l) => pad + (l - LMIN) / (LMAX - LMIN) * (w - pad - 4);
+    const yv = (v) => base - v / ymax * (base - 8);
+    ctx.strokeStyle = css('--line'); ctx.fillStyle = css('--dim');
+    for (let k = 0; k <= 4; k++) {
+      const v = ymax * k / 4;
+      ctx.beginPath(); ctx.moveTo(pad, yv(v)); ctx.lineTo(w, yv(v)); ctx.stroke();
+      ctx.fillText(norm ? (k * 25) + '%' : fmt(v, v < 1 ? 2 : 1), 0, yv(v) + 4);
+    }
+    for (let l = LMIN; l <= LMAX; l += 2) { ctx.fillStyle = wlColor(l); ctx.fillRect(x(l), base + 4, x(l + 2) - x(l) + 0.5, band); }
+    ctx.fillStyle = css('--dim');
+    for (let l = LMIN; l <= LMAX; l += 50) ctx.fillText(String(l), Math.min(x(l) - 10, w - 24), h - 2);
+    ctx.fillText('nm', w - 18, base - 4);
+    if (!series.length) { ctx.fillText('waiting for readings…', pad + 10, base / 2); return; }
+    series.forEach((s) => {
+      const k = norm ? 1 / peak(s.m) : 1;
+      ctx.strokeStyle = s.col; ctx.fillStyle = s.col; ctx.lineWidth = s.live ? 1.5 : 2;
+      if (s.live) ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      for (let l = LMIN; l <= LMAX; l += 2) { const v = curve(s.m, l) * k; l === LMIN ? ctx.moveTo(x(l), yv(v)) : ctx.lineTo(x(l), yv(v)); }
+      ctx.stroke(); ctx.setLineDash([]); ctx.lineWidth = 1;
+      CH.forEach(([c, l]) => { ctx.beginPath(); ctx.arc(x(l), yv(s.m[c] * k), 3, 0, 7); ctx.fill(); });
+    });
+  }
+
   function drawCmp(H) {
     const ds = H.datasets.filter((d) => d.hist.n);
     if (!ds.length) { setHTML($('cmp'), '<tr><td style="color:var(--dim);border:0">No datasets yet: type a label and press Record.</td></tr>'); return; }
@@ -413,6 +481,7 @@
       $('ir').textContent = fmt(s.ir, 0);
       $('range').innerHTML = s.saturated ? '<span class="badtext">SATURATED</span>'
         : Math.round(100 * s.c / Math.max(s.sat_level, 1)) + '% of full · ' + s.atime_ms + ' ms ' + s.gain + 'x';
+      liveRGB = { r: s.r_n, g: s.g_n, b: s.b_n };   // new object: fit recomputed
       drawBars(s); drawStrip();
     }
 
@@ -431,7 +500,7 @@
     try { H = await fetch('/api/hist', { cache: 'no-store' }).then((r) => r.json()); } catch (e) { return; }
     lastH = H;
     $('histSession').textContent = H.session;
-    drawHist(H); drawCmp(H);
+    drawHist(H); drawSpec(H); drawCmp(H);
   }
 
   async function loadSessions() {
@@ -458,7 +527,8 @@
   // (it only changes its clock if it is more than 2 s off, and not while recording).
   fetch('/api/time?epoch_ms=' + Date.now(), { cache: 'no-store' }).catch(() => {});
 
-  window.addEventListener('resize', () => { drawStrip(); if (lastH) drawHist(lastH); });
+  window.addEventListener('resize', () => { drawStrip(); if (lastH) { drawHist(lastH); drawSpec(lastH); } });
+  $('specNorm').onchange = () => drawSpec(lastH);
   poll(); pollHist(); loadSessions();
   setInterval(poll, 250);
   setInterval(pollHist, 1000);

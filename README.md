@@ -230,6 +230,12 @@ The web page uses the same layout and style as the YOLO project's page:
 - **Log light histogram:** the fraction of samples per bin, 10 bins per decade of lux. Grey is live since
   the last reset; every dataset of the current session is overlaid in its own colour. Click a chip to
   hide or show it.
+- **Colour curve (estimate):** light across wavelength (400–700 nm) as a smooth curve: live (dashed grey)
+  and each dataset's mean, in the same colours, hidden with the same chips. The sensor has only three
+  colour channels (blue ≈465 nm, green ≈525 nm, red ≈615 nm), so the curve is a fit through those three
+  readings (the dots), not a measured spectrum: fine for seeing how a filter shifts the colour balance,
+  but it can't show narrow lines or bands. **Shape only** scales each curve to its own peak, to compare
+  colour without the brightness difference.
 - **Datasets in this session:** the mean normalised C/R/G/B of each dataset, and C%/R%/G%/B% relative to
   the reference dataset. The reference is the first dataset; pick another with its ◉ button.
 - **Live:** lux, CCT, C/R/G/B bars, raw and normalised counts, and how much of the sensor's range is in

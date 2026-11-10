@@ -8,6 +8,9 @@
   pin 7 (GPIO1_B0, Linux GPIO 40), and `tcs_logger.env` sets `--led-gpio 40`; the LED starts off.
 - README: header orientation corrected (the sensor header runs down the left edge, Ethernet side).
 - Tested with `--sim` on the Mac (switch, API, CSV header). Not yet tested on the board.
+- Page: **Colour curve (estimate)** card under the lux histogram: a smooth curve over 400–700 nm fitted
+  through the R/G/B readings (live and each dataset), with a "shape only" option. Three channels, so it
+  is an estimate of the colour balance, not a spectrum. Checked with `--sim` in the browser.
 
 ## 2026-11-07 (evening) — plug and play over USB
 
