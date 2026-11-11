@@ -267,6 +267,11 @@ first, then a **TCS34725 at 0x29**, and uses whichever answers (`--sensor tcs347
 The page header shows which one it found. Both use the same four wires (3V3 pin 1, SCL pin 3, SDA pin 5,
 GND pin 9). Swap chips with the board off; the logger picks the new one at the next start.
 
+The AS7343 module drawn in `specifications/as7343.avif` (oval, 21 × 13 mm) has its header in the order
+**VIN GND SCL SDA**, unlike the TCS34725 breakout, so check each wire by its label, not by position.
+Its INT and GPIO pins are not used. The matching sensor-only lid is `LuckFox Lid_as7343.stl` in
+`luckfox_externals`. The chip datasheet is `specifications/AS7343_DS001046_6-00.pdf`.
+
 | | TCS34725 | AS7343 |
 |---|---|---|
 | Channels | clear, red, green, blue | 12 bands 405–855 nm (F1 405, F2 425, FZ 450, F3 475, F4 515, F5 550, FY 555, FXL 600, F6 640, F7 690, F8 745, NIR 855) + clear + flicker |
