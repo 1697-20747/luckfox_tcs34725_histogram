@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-11-24 (late night) — Restart button
+
+- Page: green **↻ Restart** button beside **⏻ Shut down**, which is now red. `/api/reboot?confirm=1`
+  saves any recording, syncs and reboots; the page reconnects by itself. Save page leaves both out.
+
 ## 2026-11-24 (night) — Shut down button, Record Test Scenario
 
 - Page: **⏻ Shut down** button (top right) with a confirmation; `/api/poweroff?confirm=1` saves any

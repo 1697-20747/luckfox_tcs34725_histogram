@@ -264,6 +264,8 @@ The web page uses the same layout and style as the YOLO project's page:
 - **⏻ Shut down** (top right): asks first, saves any recording, then powers the board off. Unplug it
   once its LEDs settle (about 10 s). Plugging it back in boots it and the logger starts by itself
   (installed as a boot service by `deploy.sh`); the page reconnects on its own.
+- **↻ Restart** (green, next to the red ⏻ Shut down): asks first, saves any recording, restarts the
+  board. The logger starts again and the page reconnects by itself in about 30 s.
 - **⬇ Save page** (top right): downloads the whole dashboard as it is now as one static HTML file
   (`dashboard_<session>_<time>.html`) to keep for reference. Charts are saved as pictures, settings are
   frozen and there are no scripts, so it opens offline in any browser. Its CSV links download from the
@@ -444,7 +446,7 @@ be tested end to end. For the AS7343 or AS7341:
 | `/api/settings?gain=16&atime_ms=153.6&autogain=0&led=0` | sensor settings, LED |
 | `/api/sessions` | every session and its datasets |
 | `/files/<session>/<file>`, `/files/<session>/all.csv` | download a dataset, or a whole session as one CSV |
-| `/api/poweroff?confirm=1` | saves any recording, flushes the disks and powers the board off (the page's ⏻ Shut down) |
+| `/api/poweroff?confirm=1`, `/api/reboot?confirm=1` | saves any recording, flushes the disks and powers the board off / restarts it (the page's ⏻ Shut down / ↻ Restart) |
 | `/api/time?epoch_ms=…` | the page sets the board clock (no RTC battery); ignored while recording |
 
 ### Settings

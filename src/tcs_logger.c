@@ -1115,22 +1115,23 @@ static void api_settings(int fd, const char *q)
 
 /* The board has no RTC battery: the page sends the browser clock. Only
  * applied when the board is off by > 2 s and nothing is being recorded. */
-/* /api/poweroff?confirm=1: close any recording, flush the disks and power the
- * board off, so it can be unplugged. Plugging it back in boots it and the boot
- * script starts the logger again. --sim only pretends. */
+/* /api/poweroff?confirm=1 and /api/reboot?confirm=1: close any recording, flush
+ * the disks, then power the board off (it can be unplugged; plugging it back in
+ * boots it) or restart it. The boot script starts the logger again either way.
+ * --sim only pretends. */
 static void *poweroff_thread(void *arg)
 {
-    (void)arg;
+    const int reboot = arg != NULL;
     sleep(1);                     /* let the reply reach the browser */
     sync();
-    if (opt_sim) { fprintf(stderr, "tcs_logger: (sim) would power off now\n"); return NULL; }
-    fprintf(stderr, "tcs_logger: powering off (from web page)\n");
-    if (system("poweroff") != 0 && system("/sbin/poweroff -f") != 0)
-        fprintf(stderr, "tcs_logger: poweroff failed\n");
+    if (opt_sim) { fprintf(stderr, "tcs_logger: (sim) would %s now\n", reboot ? "reboot" : "power off"); return NULL; }
+    fprintf(stderr, "tcs_logger: %s (from web page)\n", reboot ? "rebooting" : "powering off");
+    if (system(reboot ? "reboot" : "poweroff") != 0 && system(reboot ? "/sbin/reboot -f" : "/sbin/poweroff -f") != 0)
+        fprintf(stderr, "tcs_logger: %s failed\n", reboot ? "reboot" : "poweroff");
     return NULL;
 }
 
-static void api_poweroff(int fd, const char *q)
+static void api_poweroff(int fd, const char *q, int reboot)
 {
     char v[8];
     if (!qparam(q, "confirm", v, sizeof v) || strcmp(v, "1")) { respond_err(fd, 400, "add confirm=1"); return; }
@@ -1138,10 +1139,10 @@ static void api_poweroff(int fd, const char *q)
     rec_stop_locked();
     pthread_mutex_unlock(&S.mu);
     sync();
-    const char *ok = "{\"ok\":1,\"poweroff\":1}";
+    const char *ok = reboot ? "{\"ok\":1,\"reboot\":1}" : "{\"ok\":1,\"poweroff\":1}";
     respond(fd, 200, "application/json", ok, strlen(ok), NULL);
     pthread_t th;
-    if (pthread_create(&th, NULL, poweroff_thread, NULL) == 0) pthread_detach(th);
+    if (pthread_create(&th, NULL, poweroff_thread, reboot ? (void *)1 : NULL) == 0) pthread_detach(th);
 }
 
 static void api_time(int fd, const char *q)
@@ -1279,7 +1280,8 @@ static void *http_conn(void *arg)
         pthread_mutex_unlock(&S.mu);
         api_hist(fd);
     } else if (!strcmp(path, "/api/time")) api_time(fd, q);
-    else if (!strcmp(path, "/api/poweroff")) api_poweroff(fd, q);
+    else if (!strcmp(path, "/api/poweroff")) api_poweroff(fd, q, 0);
+    else if (!strcmp(path, "/api/reboot")) api_poweroff(fd, q, 1);
     else if (!strncmp(path, "/files/", 7)) {
         /* /files/<session>/<file> or /files/<session>/all.csv */
         char sess[128] = "", file[128] = "";

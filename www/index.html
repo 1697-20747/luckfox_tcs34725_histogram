@@ -22,6 +22,9 @@
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
   header { display: flex; align-items: center; gap: 12px; padding: 10px 16px;
     border-bottom: 1px solid var(--line); }
+  header { flex-wrap: wrap; }
+  header button { white-space: nowrap; }
+  .hbtns { display: inline-flex; gap: 6px; margin-left: auto; }
   header h1 { font-size: 15px; margin: 0; letter-spacing: .08em; font-weight: 600; }
   header .sub { color: var(--dim); font-size: 12px; }
   .pill { margin-left: auto; display: inline-flex; align-items: center; gap: 6px;
@@ -104,10 +107,14 @@
     <div class="sub">TCS34725 / AS7343 / AS7341 light logger · lens filter logger</div>
   </div>
   <div id="pill" class="pill"><span class="dot"></span><span id="pillText">Connecting…</span></div>
-  <button id="powerOff" class="small" style="margin:0"
+  <span class="hbtns">
+  <button id="reboot" class="small primary" style="margin:0"
+    title="Restart the board (saves any recording first); the page reconnects by itself in about 30 s">↻ Restart</button>
+  <button id="powerOff" class="small stop" style="margin:0"
     title="Shut the board down safely so it can be unplugged; plugging it back in starts it again">⏻ Shut down</button>
   <button id="savePage" class="small" style="margin:0"
     title="Save the whole dashboard as it is now, as one HTML file (charts as pictures) to keep for reference">⬇ Save page</button>
+  </span>
 </header>
 
 <main>
@@ -692,7 +699,7 @@
       el.setAttribute('disabled', '');
     });
     doc.querySelectorAll('button').forEach((b) => b.setAttribute('disabled', ''));
-    doc.querySelectorAll('script, #savePage, #powerOff').forEach((n) => n.remove());
+    doc.querySelectorAll('script, #savePage, #powerOff, #reboot').forEach((n) => n.remove());
     doc.querySelectorAll('a[href^="/"]').forEach((a) => a.setAttribute('href', location.origin + a.getAttribute('href')));
     doc.querySelectorAll('details').forEach((d) => d.setAttribute('open', ''));
     const now = new Date(), pad = (n) => String(n).padStart(2, '0');
@@ -717,6 +724,13 @@
       + 'settle (about 10 s). Plug it back in to start it again; this page reconnects by itself.')) return;
     try { await fetch('/api/poweroff?confirm=1', { cache: 'no-store' }); } catch (e) { /* already going */ }
     shutNote = 'Shut down · safe to unplug in ~10 s';
+    setPill('bad', shutNote);
+  };
+  $('reboot').onclick = async () => {
+    if (!confirm('Restart the board?\n\nAny recording in progress is saved first. '
+      + 'The page reconnects by itself when it is back (about 30 s).')) return;
+    try { await fetch('/api/reboot?confirm=1', { cache: 'no-store' }); } catch (e) { /* already going */ }
+    shutNote = 'Restarting… back in ~30 s';
     setPill('bad', shutNote);
   };
 
