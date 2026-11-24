@@ -240,8 +240,9 @@ The web page uses the same layout and style as the YOLO project's page:
     used in the session are offered as you type.
   - **● Record snapshot** saves a new dataset with that label: the next **10 readings** (about 1 s on
     the TCS34725 at 101 ms, 2–4 s on an AS734x), after which recording stops by itself. The dataset
-    is their average (and their histogram). **Stop** ends a snapshot early. The live charts keep running
-    the whole time. (`/api/start?samples=0&seconds=N` still makes a timed recording, for scripts.)
+    is their average (and their histogram). The live charts keep running the whole time. (The card is
+    titled **Record Test Scenario**; there is no Stop button since a snapshot ends by itself.
+    `/api/start?samples=0&seconds=N` still makes a timed recording and `/api/stop` ends one, for scripts.)
   - **+ New session** saves any recording in progress and starts a new, empty session. Earlier sessions
     stay on the board untouched, and nothing is ever deleted or overwritten.
 - **Log light histogram:** the fraction of samples per bin, 10 bins per decade of lux. Grey is live since
@@ -260,6 +261,9 @@ The web page uses the same layout and style as the YOLO project's page:
   secondaries (orange, green, violet) and tertiaries (red-orange, yellow-green, blue-violet…), with
   "pale" for a tint and "white" when almost colourless. The sensor's own channel sensitivities aren't corrected for, so use it to compare
   filters, not as an absolute colour measurement.
+- **⏻ Shut down** (top right): asks first, saves any recording, then powers the board off. Unplug it
+  once its LEDs settle (about 10 s). Plugging it back in boots it and the logger starts by itself
+  (installed as a boot service by `deploy.sh`); the page reconnects on its own.
 - **⬇ Save page** (top right): downloads the whole dashboard as it is now as one static HTML file
   (`dashboard_<session>_<time>.html`) to keep for reference. Charts are saved as pictures, settings are
   frozen and there are no scripts, so it opens offline in any browser. Its CSV links download from the
@@ -440,6 +444,7 @@ be tested end to end. For the AS7343 or AS7341:
 | `/api/settings?gain=16&atime_ms=153.6&autogain=0&led=0` | sensor settings, LED |
 | `/api/sessions` | every session and its datasets |
 | `/files/<session>/<file>`, `/files/<session>/all.csv` | download a dataset, or a whole session as one CSV |
+| `/api/poweroff?confirm=1` | saves any recording, flushes the disks and powers the board off (the page's ⏻ Shut down) |
 | `/api/time?epoch_ms=…` | the page sets the board clock (no RTC battery); ignored while recording |
 
 ### Settings

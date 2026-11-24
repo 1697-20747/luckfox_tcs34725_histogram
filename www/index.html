@@ -104,6 +104,8 @@
     <div class="sub">TCS34725 / AS7343 / AS7341 light logger · lens filter logger</div>
   </div>
   <div id="pill" class="pill"><span class="dot"></span><span id="pillText">Connecting…</span></div>
+  <button id="powerOff" class="small" style="margin:0"
+    title="Shut the board down safely so it can be unplugged; plugging it back in starts it again">⏻ Shut down</button>
   <button id="savePage" class="small" style="margin:0"
     title="Save the whole dashboard as it is now, as one HTML file (charts as pictures) to keep for reference">⬇ Save page</button>
 </header>
@@ -160,13 +162,12 @@
 
   <aside>
     <div class="card">
-      <h2>Record</h2>
+      <h2>Record Test Scenario</h2>
       <input id="labelBox" list="labelList" maxlength="80"
              placeholder="Label, e.g. glasses lens, not blue filter" autocomplete="off">
       <datalist id="labelList"></datalist>
       <div class="row">
         <button class="primary" id="startBtn">● Record snapshot</button>
-        <button class="stop" id="stopBtn" disabled>Stop</button>
       </div>
       <div class="recbox" id="recBox"><span style="color:var(--dim)">Not recording</span></div>
       <div class="row" style="margin-top:12px">
@@ -235,7 +236,12 @@
   let refIdx = null;          // reference dataset number for the % columns
 
   const setHTML = (el, html) => { if (el._html !== html) { el.innerHTML = html; el._html = html; } };
-  function setPill(cls, text) { $('pill').className = 'pill ' + cls; $('pillText').textContent = text; }
+  let shutNote = '';   // set by ⏻ Shut down until the board is back
+  function setPill(cls, text) {
+    if (shutNote && cls !== 'bad') shutNote = '';            // board answered again: it restarted
+    if (shutNote) text = shutNote;
+    $('pill').className = 'pill ' + cls; $('pillText').textContent = text;
+  }
 
   async function api(url) {
     try {
@@ -255,7 +261,6 @@
   }
   $('startBtn').onclick = record;
   $('labelBox').addEventListener('keydown', (e) => { if (e.key === 'Enter') record(); });
-  $('stopBtn').onclick = async () => { await api('/api/stop'); poll(); pollHist(); setTimeout(loadSessions, 300); };
   $('newSessBtn').onclick = async () => {
     if (!confirm('Start a new session?\n\nAny recording in progress is stopped and saved. Every earlier session stays on the board.')) return;
     await api('/api/session/new');
@@ -642,7 +647,6 @@
     if (recWasActive && !r.active) { pollHist(); loadSessions(); }   // snapshot finished: show it now
     recWasActive = !!r.active;
     $('startBtn').textContent = r.active ? '● Record next snapshot' : '● Record snapshot';
-    $('stopBtn').disabled = !r.active;
     $('recBox').className = 'recbox' + (r.active ? ' on' : '');
     $('recBox').innerHTML = r.active
       ? '<span class="badtext">●</span> #' + r.dataset + ' <b>' + esc(r.label) + '</b><br>' +
@@ -682,7 +686,7 @@
       el.setAttribute('disabled', '');
     });
     doc.querySelectorAll('button').forEach((b) => b.setAttribute('disabled', ''));
-    doc.querySelectorAll('script, #savePage').forEach((n) => n.remove());
+    doc.querySelectorAll('script, #savePage, #powerOff').forEach((n) => n.remove());
     doc.querySelectorAll('a[href^="/"]').forEach((a) => a.setAttribute('href', location.origin + a.getAttribute('href')));
     doc.querySelectorAll('details').forEach((d) => d.setAttribute('open', ''));
     const now = new Date(), pad = (n) => String(n).padStart(2, '0');
@@ -702,6 +706,13 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   }
   $('savePage').onclick = savePage;
+  $('powerOff').onclick = async () => {
+    if (!confirm('Shut the board down?\n\nAny recording in progress is saved first. Unplug it once its LEDs '
+      + 'settle (about 10 s). Plug it back in to start it again; this page reconnects by itself.')) return;
+    try { await fetch('/api/poweroff?confirm=1', { cache: 'no-store' }); } catch (e) { /* already going */ }
+    shutNote = 'Shut down · safe to unplug in ~10 s';
+    setPill('bad', shutNote);
+  };
 
   async function loadSessions() {
     let F;

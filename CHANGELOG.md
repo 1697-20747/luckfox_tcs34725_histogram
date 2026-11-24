@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-11-24 (night) — Shut down button, Record Test Scenario
+
+- Page: **⏻ Shut down** button (top right) with a confirmation; `/api/poweroff?confirm=1` saves any
+  recording, syncs and runs `poweroff`. The logger starts again at boot when the board is plugged in.
+  `--sim` only logs that it would power off.
+- The Record card is titled **Record Test Scenario**. The Stop button is gone (snapshots stop by
+  themselves); `/api/stop` stays for scripts.
+- Save page leaves out the Shut down button; the Record card is in the saved copy.
+
 ## 2026-11-24 (evening) — Histogram explainer, Save page
 
 - Page: the log light histogram card has a short plain explainer (axes, how to read peaks, lux on the
