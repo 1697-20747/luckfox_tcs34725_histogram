@@ -1,7 +1,7 @@
 # luckfox_tcs34725_histogram
 
 A light logger for a **Luckfox Pico Ultra** (RV1106G3) with an **ams TCS34725** RGB + clear light sensor
-or an **ams OSRAM AS7343** 14-channel spectral sensor, whichever is fitted (detected at start-up). It records the live sensor output to CSV files, keeps a **log-binned light histogram**, and serves a
+or an **ams OSRAM AS7343** 14-channel or **AS7341** 11-channel spectral sensor, whichever is fitted (detected at start-up). It records the live sensor output to CSV files, keeps a **log-binned light histogram**, and serves a
 small web page from the board. The goal is to compare lens filters under the same light: label each
 recording on the page in your own words (e.g. "glasses lens, not blue filter"), record as many datasets
 as you like in a session, then analyse them on the Mac.
@@ -11,7 +11,7 @@ and viewed over the **USB cable**. Build tooling, code style and the web page's 
 from [`luckfox_buildroot_yolo`](../luckfox_buildroot_yolo), which this project does not modify.
 
 ```
-TCS34725 (0x29) or AS7343 (0x39) ──I2C2──► tcs_logger (one static binary on the board)
+TCS34725 (0x29) or AS7343/AS7341 (0x39) ──I2C2──► tcs_logger (one static binary on the board)
                             ├─ sample at the end of every integration (AINT flag)
                             ├─ lux + CCT (ams DN40), counts normalised per ms·gain
                             ├─ log lux histogram: live + one per dataset
@@ -262,8 +262,9 @@ with its datasets and histograms reloaded.
 
 ## Which sensor
 
-The logger works with either chip and finds it by itself at start-up: it tries an **AS7343 at 0x39**
-first, then a **TCS34725 at 0x29**, and uses whichever answers (`--sensor tcs34725|as7343` forces one).
+The logger works with any of the three chips and finds it by itself at start-up: it tries **0x39**
+first, where the chip ID tells an **AS7343** (0x81) from an **AS7341** (0x24), then a **TCS34725 at
+0x29**, and uses whichever answers (`--sensor tcs34725|as7343|as7341` forces the family).
 The page header shows which one it found. Both use the same four wires (3V3 pin 1, SCL pin 3, SDA pin 5,
 GND pin 9). Swap chips with the board off; the logger picks the new one at the next start.
 
@@ -272,20 +273,27 @@ The AS7343 module drawn in `specifications/as7343.avif` (oval, 21 × 13 mm) has 
 Its INT and GPIO pins are not used. The matching sensor-only lid is `LuckFox Lid_as7343.stl` in
 `luckfox_externals`. The chip datasheet is `specifications/AS7343_DS001046_6-00.pdf`.
 
-| | TCS34725 | AS7343 |
-|---|---|---|
-| Channels | clear, red, green, blue | 12 bands 405–855 nm (F1 405, F2 425, FZ 450, F3 475, F4 515, F5 550, FY 555, FXL 600, F6 640, F7 690, F8 745, NIR 855) + clear + flicker |
-| Page curve | colour curve fitted through 3 points | measured 12-band spectrum, 400–880 nm |
-| Lux | ams DN40 formula | photopic-weighted sum of the bands, **uncalibrated (relative)**, shown as "Light (rel.)" |
-| Gain | 1, 4, 16, 60 | 1, 4, 16, 64, 256 |
-| One reading | one integration | three integrations (the chip reads 6 channels at a time) |
-| LED | breakout LED pin → header pin 7 (`--led-gpio 40`) | the chip's own LED driver, over I2C; pin 7 not used |
+**The module fitted here, sold as an AS7343, carries an AS7341** (checked on the board on 2026-11-24:
+register 0x92 reads 0x24, the AS7341 ID, and the AS7343 ID register reads 0x00). The board and pins
+are the same, so the wiring and the lid don't change, and the logger handles both. A genuine AS7343
+can replace it later with nothing to change: the logger picks the chip by its ID at the next start.
 
-With the AS7343 the CSV columns `c r g b` hold the clear channel and the bands nearest the TCS34725's
-(FXL 600, F4 515, F3 475 nm) and `ir` the NIR band, so the analysis scripts keep working; the 12 bands
-follow as extra columns (`f405 … nir855` raw, `f405_n … nir855_n` per ms·gain), and `datasets.tsv`
-gets the per-band means. **The AS7343 driver is written from the datasheet and tested only against the
-simulator** (`make sim` with `--sensor as7343`) until a chip is fitted.
+| | TCS34725 | AS7343 | AS7341 |
+|---|---|---|---|
+| Channels | clear, red, green, blue | 12 bands 405–855 nm (F1 405, F2 425, FZ 450, F3 475, F4 515, F5 550, FY 555, FXL 600, F6 640, F7 690, F8 745, NIR 855) + clear + flicker | 9 bands 415–910 nm (F1 415, F2 445, F3 480, F4 515, F5 555, F6 590, F7 630, F8 680, NIR 910) + clear + flicker |
+| Page curve | colour curve fitted through 3 points | measured 12-band spectrum, 400–880 nm | measured 9-band spectrum, 400–935 nm |
+| Lux | ams DN40 formula | photopic-weighted sum of the bands, **uncalibrated (relative)**, shown as "Light (rel.)" | same as AS7343 |
+| Gain | 1, 4, 16, 60 | 1, 4, 16, 64, 256 | 1, 4, 16, 64, 256 |
+| One reading | one integration | three integrations (the chip reads 6 channels at a time) | two integrations (F1–F4, then F5–F8) |
+| LED | breakout LED pin → header pin 7 (`--led-gpio 40`) | the chip's own LED driver, over I2C; pin 7 not used | same as AS7343 |
+
+With an AS734x the CSV columns `c r g b` hold the clear channel and the bands nearest the TCS34725's
+(AS7343: FXL 600, F4 515, F3 475 nm; AS7341: F7 630, F4 515, F3 480 nm) and `ir` the NIR band, so the
+analysis scripts keep working. The bands follow as extra columns named by wavelength (`f405 … nir855`
+or `f415 … nir910` raw, the same with `_n` per ms·gain), and `datasets.tsv` gets the per-band means.
+The CSV header says which chip recorded it. **Both AS734x drivers are tested against the simulator**
+(`make sim` with `--sensor as7343` or `as7341`); the AS7341's ID and register defaults were read on the
+board, but its measurement path hasn't run on the board yet.
 
 ## Data
 
@@ -324,7 +332,7 @@ t_unix,t_rel_s,seq,dataset,label,atime_ms,gain,c,r,g,b,c_n,r_n,g_n,b_n,ir,lux,cc
 | `ir` | infrared estimate, (R+G+B−C)/2 |
 | `lux`, `cct_k` | ams DN40 formulas, coefficients for an uncovered sensor. With a filter in front they are relative values, not calibrated lux |
 | `saturated` | 1 if the clear channel hit full scale (dropped by the analysis) |
-| `f405 … nir855`, `f405_n … nir855_n` | AS7343 only: the 12 bands, raw and per ms·gain (see [Which sensor](#which-sensor)) |
+| `f405 … nir855`, `f405_n … nir855_n` | AS7343 / AS7341 only: the bands, raw and per ms·gain, named by wavelength (AS7341: `f415 … nir910`; see [Which sensor](#which-sensor)) |
 
 `_hist.csv` holds the log lux histogram (`lo_lux,hi_lux,count`, with under- and over-range rows). The
 dataset file is flushed after every row and synced to eMMC every 5 s, so a power cut loses at most a few
@@ -371,9 +379,10 @@ make sim
 `make sim` runs the logger with a simulated sensor at http://localhost:8081/, with sessions in
 `data/sim/`. In simulation each label gets its own made-up filter (a label containing "no filter",
 "none", "open" or "bare" gets none, and one containing "blue" cuts blue strongly), so the whole path can
-be tested end to end. For the AS7343:
+be tested end to end. For the AS7343 or AS7341:
 ```bash
 ./build/tcs_logger --sim --sensor as7343 --www www --logdir data/sim
+./build/tcs_logger --sim --sensor as7341 --www www --logdir data/sim
 ```
 
 ## Layout
@@ -381,7 +390,7 @@ be tested end to end. For the AS7343:
 | Path | |
 |---|---|
 | `src/tcs34725.[ch]` | TCS34725 driver (i2c-dev), DN40 lux/CCT, saturation, simulator |
-| `src/as7343.[ch]` | AS7343 driver (i2c-dev, auto-SMUX 18 channels), LED, simulator |
+| `src/as7343.[ch]` | AS7343 / AS7341 driver (i2c-dev; AS7343 auto-SMUX 18 channels, AS7341 two SMUX passes), LED, simulator |
 | `src/hist.[ch]` | log-binned histogram |
 | `src/tcs_logger.c` | sampling loop, sessions and datasets, HTTP server and JSON API |
 | `www/index.html` | the page (self-contained; works offline over USB) |
@@ -425,3 +434,13 @@ AS7343:
   latches all 18 results, which are read in one block. New data is signalled the same way as on the
   TCS34725 (spectral interrupt, persistence 0, AINT polled and cleared).
 - References: ams OSRAM AS7343 datasheet; SparkFun AS7343 Arduino library (register cross-check).
+
+AS7341:
+- Told apart from the AS7343 by register 0x92 (ID bits 7:2 = 0x24), read without any bank switch, so
+  probing an AS7341 writes nothing but power-on.
+- Same integration formula and ASTEP as the AS7343 (ASTEP at 0xCA/0xCB). Six ADCs, so one reading is two
+  integrations: the logger writes the SMUX table for F1–F4 + clear + NIR, waits for AVALID, keeps the
+  result (ASTATUS read first latches it), rewrites the SMUX for F5–F8 + clear + NIR and integrates again.
+  Clear and NIR are the mean of the two.
+- LED: LED_SEL in CONFIG (0x70) and LED (0x74), both in register bank 1 (CFG0 0xA9 bit 4).
+- References: ams OSRAM AS7341 datasheet (DS000504); Adafruit AS7341 library (SMUX tables).

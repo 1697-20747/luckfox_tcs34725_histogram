@@ -1,7 +1,8 @@
-/* tcs_logger: TCS34725 / AS7343 light logger for the Luckfox Pico Ultra.
+/* tcs_logger: TCS34725 / AS7343 / AS7341 light logger for the Luckfox Pico Ultra.
  *
  * Sensor: whichever is fitted (auto-detect: AS7343 at 0x39, then TCS34725
- * at 0x29), or the one named by --sensor. The AS7343 adds 12 spectral bands.
+ * at 0x29), or the one named by --sensor. The AS7343 adds 12 spectral bands,
+ * the AS7341 (same address, told apart by its ID) 9.
  *
  * One process, two threads:
  *   main thread  : owns the sensor (all I2C traffic), takes a sample at the
@@ -65,6 +66,7 @@ static const char *opt_i2c = "/dev/i2c-2";
 static int opt_addr = -1;           /* -1: the chip's default (0x29 / 0x39) */
 enum { SEN_AUTO, SEN_TCS, SEN_AS };
 static int opt_sensor = SEN_AUTO;
+static int opt_as_model = 7343;     /* --sim --sensor as7341|as7343 */
 #define MAX_PORTS 4
 static int opt_ports[MAX_PORTS] = {8081};
 static int n_ports = 0;              /* --port given n times; 0: just 8081 */
@@ -82,7 +84,8 @@ typedef struct {
     char started[24];                /* UTC, ISO 8601 */
     hist_t h;
     double cn_sum, rn_sum, gn_sum, bn_sum, lux_sum;
-    int nb;                          /* 12 for AS7343 datasets, else 0 */
+    int nb;                          /* bands: 12 AS7343, 9 AS7341, 0 TCS34725 */
+    int band_nm[AS_NB];
     double band_sum[AS_NB];
     long sat;
 } dataset;
@@ -138,7 +141,8 @@ static double real_now(void)
 }
 
 /* ---- sensor layer: TCS34725 or AS7343 ------------------------------------ */
-static const char *sensor_name(int k) { return k == SEN_AS ? "as7343" : k == SEN_TCS ? "tcs34725" : "none"; }
+static const char *sensor_name(int k) { return k == SEN_AS ? as_model_name(&S.adev) : k == SEN_TCS ? "tcs34725" : "none"; }
+static const char *band_col(int nm) { return nm >= 800 ? "nir" : "f"; }   /* CSV column prefix */
 static const int tcs_gains[] = {1, 4, 16, 60}, as_gains[] = {1, 4, 16, 64, 256};
 static int gain_ok(int k, int g) { return k == SEN_AS ? as_gain_valid(g) : tcs_gain_index(g) >= 0; }
 static int gain_fit(int k, int g)   /* nearest gain the chip has */
@@ -163,28 +167,33 @@ static void sim_set_filter(double tr, double tg, double tb)
     as_sim_set_filter(tr, tg, tb);
 }
 
-/* AS7343 reading -> sample. c/r/g/b carry the clear channel and the bands
- * nearest the TCS34725's (FXL 600, F4 515, F3 475 nm) so the page, the
- * histogram and analysis/ work unchanged; lux is a photopic-weighted sum
- * of the bands, uncalibrated (relative). */
+/* AS7343 / AS7341 reading -> sample. c/r/g/b carry the clear channel and
+ * the bands nearest the TCS34725's (AS7343: FXL 600, F4 515, F3 475 nm;
+ * AS7341: F7 630, F4 515, F3 480 nm) so the page, the histogram and
+ * analysis/ work unchanged; lux is a photopic-weighted sum of the bands,
+ * uncalibrated (relative). */
 #define AS_LUX_K 100.0
-static void as_fill(tcs_sample *s, const as_raw *r, double atime, int gain, unsigned fs)
+static double photopic(double nm)   /* CIE V(lambda), Gaussian approximation */
 {
-    static const double V[AS_NB] = {0.0006, 0.007, 0.038, 0.112, 0.608, 0.995, 1.0, 0.631, 0.175, 0.008, 0.0002, 0};
+    double um = nm / 1000 - 0.559;
+    return nm >= 780 ? 0 : 1.019 * exp(-285.4 * um * um);
+}
+static void as_fill(tcs_sample *s, const as_dev *d, const as_raw *r, double atime, int gain, unsigned fs)
+{
     double k = atime * gain, lux = 0;
     int sat = r->asat || r->vis >= fs;
-    s->nb = AS_NB;
-    for (int i = 0; i < AS_NB; i++) {
+    s->nb = d->nb;
+    for (int i = 0; i < d->nb; i++) {
         s->band[i] = r->band[i];
         s->bandn[i] = r->band[i] / k;
-        lux += V[i] * s->bandn[i];
+        lux += photopic(d->nm[i]) * s->bandn[i];
         if (r->band[i] >= fs) sat = 1;
     }
     s->atime_ms = atime;
     s->gain = gain;
-    s->c = r->vis; s->r = r->band[7]; s->g = r->band[4]; s->b = r->band[3];
+    s->c = r->vis; s->r = r->band[d->r]; s->g = r->band[d->g]; s->b = r->band[d->b];
     s->cn = s->c / k; s->rn = s->r / k; s->gn = s->g / k; s->bn = s->b / k;
-    s->ir = r->band[11];
+    s->ir = r->band[d->ir];
     s->lux = AS_LUX_K * lux;
     s->cct = 0;
     s->saturated = sat;
@@ -320,17 +329,24 @@ static void index_write_locked(void)
     snprintf(tmp, sizeof tmp, "%s.tmp", p);
     FILE *f = fopen(tmp, "w");
     if (!f) return;
-    int nb = 0;
-    for (int i = 0; i < S.nds; i++) if (S.ds[i].nb) nb = AS_NB;
+    /* band columns: those of the first dataset that has bands; a dataset from
+     * another chip (swapped mid-session) gets its matching bands, 0 elsewhere */
+    const dataset *ref = NULL;
+    for (int i = 0; i < S.nds && !ref; i++) if (S.ds[i].nb) ref = &S.ds[i];
+    int nb = ref ? ref->nb : 0;
     fprintf(f, "dataset\tfile\tlabel\tstarted_utc\tsamples\tsaturated\tc_n\tr_n\tg_n\tb_n\tlux");
-    for (int j = 0; j < nb; j++) fprintf(f, "\t%s%d_n", j == AS_NB - 1 ? "nir" : "f", as_band_nm[j]);
+    for (int j = 0; j < nb; j++) fprintf(f, "\t%s%d_n", band_col(ref->band_nm[j]), ref->band_nm[j]);
     fprintf(f, "\n");
     for (int i = 0; i < S.nds; i++) {
         dataset *d = &S.ds[i];
         double n = d->h.n ? (double)d->h.n : 1;
         fprintf(f, "%d\t%s\t%s\t%s\t%ld\t%ld\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g", d->idx, d->file, d->label,
                 d->started, d->h.n, d->sat, d->cn_sum / n, d->rn_sum / n, d->gn_sum / n, d->bn_sum / n, d->lux_sum / n);
-        for (int j = 0; j < nb; j++) fprintf(f, "\t%.6g", d->nb ? d->band_sum[j] / n : 0.0);
+        for (int j = 0; j < nb; j++) {
+            double v = 0;
+            for (int q = 0; q < d->nb; q++) if (d->band_nm[q] == ref->band_nm[j]) v = d->band_sum[q] / n;
+            fprintf(f, "\t%.6g", v);
+        }
         fprintf(f, "\n");
     }
     fflush(f);
@@ -368,7 +384,13 @@ static void session_load_locked(const char *name)
     snprintf(p, sizeof p, "%s/datasets.tsv", S.session_dir);
     FILE *f = fopen(p, "r");
     if (!f) return;
-    fgets(line, sizeof line, f);   /* header */
+    int hnm[AS_NB], hnb = 0;   /* band wavelengths from the header (f405_n ... nir855_n) */
+    if (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        int col = 0;
+        for (char *t = strtok(line, "\t"); t; t = strtok(NULL, "\t"), col++)
+            if (col >= 11 && hnb < AS_NB) hnm[hnb++] = atoi(t + strcspn(t, "0123456789"));
+    }
     while (S.nds < MAX_DATASETS && fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
         char *fld[11 + AS_NB] = {0};
@@ -381,7 +403,7 @@ static void session_load_locked(const char *name)
             s = t + 1;
         }
         if (k < 11) continue;
-        int has_bands = k >= 11 + AS_NB;
+        int has_bands = hnb > 0 && k >= 11 + hnb;
         dataset *d = &S.ds[S.nds];
         memset(d, 0, sizeof *d);
         d->idx = atoi(fld[0]);
@@ -400,8 +422,8 @@ static void session_load_locked(const char *name)
         d->cn_sum = atof(fld[6]) * n; d->rn_sum = atof(fld[7]) * n;
         d->gn_sum = atof(fld[8]) * n; d->bn_sum = atof(fld[9]) * n; d->lux_sum = atof(fld[10]) * n;
         if (has_bands) {
-            d->nb = AS_NB;
-            for (int j = 0; j < AS_NB; j++) d->band_sum[j] = atof(fld[11 + j]) * n;
+            d->nb = hnb;
+            for (int j = 0; j < hnb; j++) { d->band_nm[j] = hnm[j]; d->band_sum[j] = atof(fld[11 + j]) * n; }
         }
         S.nds++;
     }
@@ -521,16 +543,19 @@ static int rec_start_locked(const char *label_in, double duration, char *err, si
     S.rec_last_sync = S.rec_t0;
     S.rec_duration = duration > 0 ? duration : 0;
 
-    d->nb = S.kind == SEN_AS ? AS_NB : 0;
+    d->nb = S.kind == SEN_AS ? S.adev.nb : 0;
+    for (int j = 0; j < d->nb; j++) d->band_nm[j] = S.adev.nm[j];
     fprintf(S.rec, "# tcs_logger %s\n# session=%s\n# dataset=%d\n# label=%s\n# sensor=%s\n# sensor_id=0x%02X%s\n"
                    "# started_utc=%s\n# duration_s=%g\n# led=%s\n# c_n..b_n are counts/(ms*gain); lux/cct by ams DN40 (open air)\n",
             VERSION, S.session, d->idx, label, sensor_name(S.kind), sen_id(), sen_sim() ? " (simulated)" : "", d->started, S.rec_duration,
             S.led < 0 ? "not controlled" : S.led ? "on" : "off");
-    if (d->nb) fprintf(S.rec, "# AS7343: c = clear (VIS), r/g/b = bands FXL 600 / F4 515 / F3 475 nm, ir = NIR 855 nm counts;\n"
-                              "# lux is a photopic-weighted sum of the bands, uncalibrated (relative); cct not computed\n");
+    if (d->nb) fprintf(S.rec, "# %s: c = clear (VIS), r/g/b = bands %d / %d / %d nm, ir = NIR %d nm counts;\n"
+                              "# lux is a photopic-weighted sum of the bands, uncalibrated (relative); cct not computed\n",
+                       S.adev.model == 7341 ? "AS7341" : "AS7343", S.adev.nm[S.adev.r], S.adev.nm[S.adev.g],
+                       S.adev.nm[S.adev.b], S.adev.nm[S.adev.ir]);
     fprintf(S.rec, "t_unix,t_rel_s,seq,dataset,label,atime_ms,gain,c,r,g,b,c_n,r_n,g_n,b_n,ir,lux,cct_k,saturated");
-    for (int j = 0; j < d->nb; j++) fprintf(S.rec, ",%s%d", j == AS_NB - 1 ? "nir" : "f", as_band_nm[j]);
-    for (int j = 0; j < d->nb; j++) fprintf(S.rec, ",%s%d_n", j == AS_NB - 1 ? "nir" : "f", as_band_nm[j]);
+    for (int j = 0; j < d->nb; j++) fprintf(S.rec, ",%s%d", band_col(d->band_nm[j]), d->band_nm[j]);
+    for (int j = 0; j < d->nb; j++) fprintf(S.rec, ",%s%d_n", band_col(d->band_nm[j]), d->band_nm[j]);
     fprintf(S.rec, "\n");
     fflush(S.rec);
     index_write_locked();   /* listed even if the board loses power mid-recording */
@@ -604,7 +629,7 @@ static int try_open(int kind, int *bad_id)
     pthread_mutex_unlock(&S.mu);
     if (kind == SEN_AS) {
         as_dev d;
-        int rc = opt_sim ? as_open_sim(&d) : as_open(&d, opt_i2c, addr);
+        int rc = opt_sim ? as_open_sim(&d, opt_as_model) : as_open(&d, opt_i2c, addr);
         if (rc == 0 && as_configure(&d, at, g) == 0) {
             pthread_mutex_lock(&S.mu);
             S.adev = d;
@@ -658,7 +683,7 @@ static int sensor_bringup(void)
     pthread_mutex_lock(&S.mu);
     char hint[80] = "";
     if (e == ENODEV) snprintf(hint, sizeof hint, " (chip ID 0x%02X, expected %s)", bad_id,
-                              kind == SEN_AS ? "0x81 (AS7343)" : "0x44/0x4D (TCS34725)");
+                              kind == SEN_AS ? "0x81 (AS7343) or 0x24 (AS7341)" : "0x44/0x4D (TCS34725)");
     else if (e == EREMOTEIO || e == ENXIO || e == EIO || e == ETIMEDOUT)
         snprintf(hint, sizeof hint, S.kind == SEN_AUTO && opt_sensor == SEN_AUTO
                  ? " (no sensor at 0x39 or 0x29: check wiring)" : " (no answer: check wiring)");
@@ -713,7 +738,7 @@ static void sample_loop(void)
         if (as && led >= 0 && as_led(&S.adev, led) < 0) { sensor_fault("LED"); continue; }
 
         double atime = sen_atime();
-        double cycle = as ? 3 * atime + 10 : atime;   /* AS7343: three integrations per reading */
+        double cycle = as ? as_integrations(&S.adev) * atime + 10 : atime;   /* AS734x: 3 or 2 integrations per reading */
         /* sleep through most of the measurement, then poll AINT */
         if (cycle > 8) usleep((useconds_t)((cycle - 6) * 1000));
         double deadline = mono_now() + (2 * cycle + 200) / 1000.0;
@@ -730,7 +755,7 @@ static void sample_loop(void)
             if (as_read(&S.adev, &r) < 0) { sensor_fault("data read"); continue; }
             double t = real_now();
             if (skip) { skip--; continue; }
-            as_fill(&s, &r, atime, S.adev.gain, as_full_scale(&S.adev));
+            as_fill(&s, &S.adev, &r, atime, S.adev.gain, as_full_scale(&S.adev));
             take_sample(&s, t);
             continue;
         }
@@ -890,7 +915,7 @@ static void api_live(int fd)
               s->cct, s->saturated, S.sensor_ok ? sen_full_scale() : 0);
     if (s->nb) {
         sb_printf(&b, "\"bands_nm\":[");
-        for (int j = 0; j < s->nb; j++) sb_printf(&b, "%s%d", j ? "," : "", as_band_nm[j]);
+        for (int j = 0; j < s->nb && S.kind == SEN_AS; j++) sb_printf(&b, "%s%d", j ? "," : "", S.adev.nm[j]);
         sb_printf(&b, "],\"bands\":[");
         for (int j = 0; j < s->nb; j++) sb_printf(&b, "%s%u", j ? "," : "", s->band[j]);
         sb_printf(&b, "],\"bands_n\":[");
@@ -941,6 +966,8 @@ static void api_hist(int fd)
         if (d->nb) {
             sb_printf(&b, ",\"bands\":[");
             for (int j = 0; j < d->nb; j++) sb_printf(&b, "%s%.5f", j ? "," : "", d->band_sum[j] / n);
+            sb_printf(&b, "],\"nm\":[");
+            for (int j = 0; j < d->nb; j++) sb_printf(&b, "%s%d", j ? "," : "", d->band_nm[j]);
             sb_printf(&b, "]");
         }
         sb_printf(&b, "},\"hist\":");
@@ -1294,21 +1321,22 @@ static void usage(const char *p)
     fprintf(stderr,
             "usage: %s [options]\n"
             "  --i2c DEV       I2C bus (default /dev/i2c-2: header pins 3 SCL (GPIO1_A0) / 5 SDA (GPIO1_A1))\n"
-            "  --addr N        sensor address, with --sensor (default 0x29 TCS34725, 0x39 AS7343)\n"
+            "  --addr N        sensor address, with --sensor (default 0x29 TCS34725, 0x39 AS7343/AS7341)\n"
             "  --port N        HTTP port (default 8081); repeat for more ports (up to 4)\n"
 
             "  --www DIR       web page directory (default /root/tcs_logger/www)\n"
             "  --logdir DIR    sessions (default /userdata/tcs_logs)\n"
             "  --atime MS      integration time, 2.4..614.4 ms (default 100.8)\n"
-            "  --gain N        TCS34725: 1, 4, 16 or 60; AS7343: 1, 4, 16, 64 or 256 (default 4)\n"
+            "  --gain N        TCS34725: 1, 4, 16 or 60; AS734x: 1, 4, 16, 64 or 256 (default 4)\n"
             "  --autogain      step the gain to stay in range\n"
             "  --led-gpio N    TCS34725: the breakout's LED pin is wired to Linux GPIO N (header 1 pin 7\n"
             "                  = 40); the page then has an LED switch. Default: none (LED pin to GND).\n"
-            "                  The AS7343 drives its LED itself: the switch is always there\n"
+            "                  The AS734x drives its LED itself: the switch is always there\n"
             "  --led on|off    LED state at start (default off)\n"
-            "  --sensor NAME   auto (default: AS7343 at 0x39, else TCS34725 at 0x29), tcs34725 or as7343\n"
-            "  --sim           simulated sensor (no hardware; runs on a Mac): TCS34725, or AS7343 with\n"
-            "                  --sensor as7343\n", p);
+            "  --sensor NAME   auto (default: AS7343 or AS7341 at 0x39, else TCS34725 at 0x29),\n"
+            "                  tcs34725, as7343 or as7341 (the last two: whichever AS734x answers)\n"
+            "  --sim           simulated sensor (no hardware; runs on a Mac): TCS34725, or AS7343 /\n"
+            "                  AS7341 with --sensor as7343 / as7341\n", p);
 }
 
 int main(int argc, char **argv)
@@ -1336,7 +1364,8 @@ int main(int argc, char **argv)
         case 'S':
             if (!strcmp(optarg, "auto")) opt_sensor = SEN_AUTO;
             else if (!strcmp(optarg, "tcs34725")) opt_sensor = SEN_TCS;
-            else if (!strcmp(optarg, "as7343")) opt_sensor = SEN_AS;
+            else if (!strcmp(optarg, "as7343")) { opt_sensor = SEN_AS; opt_as_model = 7343; }
+            else if (!strcmp(optarg, "as7341")) { opt_sensor = SEN_AS; opt_as_model = 7341; }
             else { usage(argv[0]); return 2; }
             break;
         case 'L': opt_led_gpio = atoi(optarg); break;

@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-11-24 — AS7341 (the "AS7343" module carries one)
+
+- The module bought as an AS7343 answers at 0x39 with the AS7341's ID (register 0x92 = 0x24; the
+  AS7343 ID register reads 0x00), so the AS7343 driver turned it away.
+- `src/as7343.[ch]` now drives both: the ID picks the model. AS7341: 9 bands (F1 415 … F8 680, NIR
+  910) read in two SMUX passes, clear, LED driver; simulator with `--sim --sensor as7341`.
+- The logger takes the band list from the chip: CSV columns, `datasets.tsv` (bands read back from its
+  header), the JSON (`bands_nm` live, `mean.nm` per dataset) and the CSV comment name the chip's own
+  bands. `c r g b ir` map to F7 630 / F4 515 / F3 480 / NIR 910 on the AS7341. Photopic lux weights are
+  now computed from each band's wavelength (same values as before for the AS7343).
+- Page: sensor labels, spectrum title, hint and wavelength range follow the chip's bands; dataset
+  curves use their own wavelengths.
+- `check_board.sh` reads the AS7341 ID (read-only).
+- Tested with all three simulators on the Mac (API, recording, session reload, page). On the board:
+  the chip's ID and register defaults read by hand; the logger itself not yet run on the board.
+
 ## 2026-11-10 (later) — AS7343 spectral sensor, either chip
 
 - `src/as7343.[ch]`: AS7343 driver (12 bands 405–855 nm via auto-SMUX 18, clear, LED driver) and
