@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-11-24 (later) — Record takes a snapshot
+
+- **● Record snapshot** saves the next 10 readings as the dataset (their average and histogram) and
+  stops by itself; the duration picker is gone. The live histogram and spectrum keep running.
+  `/api/start` defaults to `samples=10`; `samples=0&seconds=N` still records by time. The CSV header
+  gains `# snapshot_samples=`; `/api/live`'s `rec` gains `samples`. The page shows the new dataset as
+  soon as the snapshot ends.
+- Tested with the AS7341 simulator on the Mac (API, CSV, page).
+
 ## 2026-11-24 — AS7341 (the "AS7343" module carries one)
 
 - The module bought as an AS7343 answers at 0x39 with the AS7341's ID (register 0x92 = 0x24; the

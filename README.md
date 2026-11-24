@@ -222,9 +222,10 @@ The web page uses the same layout and style as the YOLO project's page:
 - **Record:**
   - **Label:** free text, up to 80 characters (e.g. `glasses lens, not blue filter`). Labels already
     used in the session are offered as you type.
-  - **Duration:** fixed (30 s to 5 min) or until stopped.
-  - **● Record** starts a new dataset with that label, from that moment on. Pressing it again while
-    recording saves the current dataset and starts the next one. **Stop** ends it.
+  - **● Record snapshot** saves a new dataset with that label: the next **10 readings** (about 1 s on
+    the TCS34725 at 101 ms, 2–4 s on an AS734x), after which recording stops by itself. The dataset
+    is their average (and their histogram). **Stop** ends a snapshot early. The live charts keep running
+    the whole time. (`/api/start?samples=0&seconds=N` still makes a timed recording, for scripts.)
   - **+ New session** saves any recording in progress and starts a new, empty session. Earlier sessions
     stay on the board untouched, and nothing is ever deleted or overwritten.
 - **Log light histogram:** the fraction of samples per bin, 10 bins per decade of lux. Grey is live since
@@ -254,9 +255,9 @@ with its datasets and histograms reloaded.
 2. With no filter (or your reference filter) in place, choose a gain and integration time that put
    "Range" at roughly 20–70% and never saturated. Leave auto-gain **off**, so every dataset uses the
    same settings.
-3. Label `no filter`, 60 s, **● Record**. Don't touch anything until it stops.
-4. Fit the next filter, type its label (e.g. `glasses lens, not blue filter`), **● Record**. Repeat for
-   each filter.
+3. Label `no filter`, **● Record snapshot**. Don't touch anything until it stops (a few seconds).
+4. Fit the next filter, type its label (e.g. `glasses lens, not blue filter`), **● Record snapshot**.
+   Repeat for each filter.
 5. Recommended: record the reference again at the end. If the two runs agree, the light was stable.
 6. The **Datasets** table shows the transmission percentages right away. For the full analysis, see below.
 
@@ -319,7 +320,9 @@ Each dataset file starts with its label and metadata:
 # sensor=tcs34725
 # sensor_id=0x44
 # started_utc=2026-10-30T10:16:12Z
-# duration_s=60
+# duration_s=0
+# snapshot_samples=10
+# led=off
 t_unix,t_rel_s,seq,dataset,label,atime_ms,gain,c,r,g,b,c_n,r_n,g_n,b_n,ir,lux,cct_k,saturated
 1793355372.406,0.041,611,2,"glasses lens, not blue filter",100.8,4,508,294,160,53,1.26,0.729,0.397,0.131,0.0,135.8,2501,0
 ```
@@ -405,7 +408,7 @@ be tested end to end. For the AS7343 or AS7341:
 |---|---|
 | `/api/live` | latest sample, settings, session, recording state |
 | `/api/hist`, `/api/hist/reset` | live histogram, and every dataset of the session (histogram + means) |
-| `/api/start?label=<text>&seconds=60`, `/api/stop` | start a new dataset / stop it |
+| `/api/start?label=<text>`, `/api/stop` | record a new dataset (a 10-reading snapshot; `samples=N` for another count, `samples=0&seconds=N` for a timed recording, `seconds=0` too for until stopped) / stop it |
 | `/api/session/new` | stop any recording and start a new session |
 | `/api/settings?gain=16&atime_ms=153.6&autogain=0&led=0` | sensor settings, LED |
 | `/api/sessions` | every session and its datasets |

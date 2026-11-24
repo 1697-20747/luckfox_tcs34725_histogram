@@ -60,6 +60,7 @@
 #define MAX_DATASETS 99    /* per session; New session for more */
 #define LABEL_MAX 80       /* bytes of free text */
 #define SLUG_MAX 40
+#define SNAP_SAMPLES 10    /* readings per Record press (a snapshot) */
 
 /* ---- options ----------------------------------------------------------- */
 static const char *opt_i2c = "/dev/i2c-2";
@@ -118,7 +119,8 @@ static struct {
     FILE *rec;          /* open recording, or NULL */
     int rec_ds;         /* index into ds[] while recording */
     double rec_t0;      /* monotonic seconds at start */
-    double rec_duration;/* seconds, 0 = until stopped */
+    double rec_duration;/* seconds, 0 = no time limit */
+    long rec_samples;   /* stop after this many readings, 0 = no count limit */
     double rec_last_sync;
 
     int led;            /* -1: not controlled (no --led-gpio), else 0/1 */
@@ -507,7 +509,9 @@ static void sim_filter_for(const char *label)
     sim_set_filter(base, base * (1 - tilt / 2), base * (1 - tilt));
 }
 
-static int rec_start_locked(const char *label_in, double duration, char *err, size_t errlen)
+/* A dataset ends after `samples` readings (a snapshot; the page's Record
+ * button) or `duration` seconds, whichever comes first; 0 = no limit. */
+static int rec_start_locked(const char *label_in, double duration, long samples, char *err, size_t errlen)
 {
     char label[LABEL_MAX + 1], slug[SLUG_MAX + 1];
     clean_label(label, label_in, LABEL_MAX);
@@ -542,13 +546,14 @@ static int rec_start_locked(const char *label_in, double duration, char *err, si
     S.rec_t0 = mono_now();
     S.rec_last_sync = S.rec_t0;
     S.rec_duration = duration > 0 ? duration : 0;
+    S.rec_samples = samples > 0 ? samples : 0;
 
     d->nb = S.kind == SEN_AS ? S.adev.nb : 0;
     for (int j = 0; j < d->nb; j++) d->band_nm[j] = S.adev.nm[j];
     fprintf(S.rec, "# tcs_logger %s\n# session=%s\n# dataset=%d\n# label=%s\n# sensor=%s\n# sensor_id=0x%02X%s\n"
-                   "# started_utc=%s\n# duration_s=%g\n# led=%s\n# c_n..b_n are counts/(ms*gain); lux/cct by ams DN40 (open air)\n",
+                   "# started_utc=%s\n# duration_s=%g\n# snapshot_samples=%ld\n# led=%s\n# c_n..b_n are counts/(ms*gain); lux/cct by ams DN40 (open air)\n",
             VERSION, S.session, d->idx, label, sensor_name(S.kind), sen_id(), sen_sim() ? " (simulated)" : "", d->started, S.rec_duration,
-            S.led < 0 ? "not controlled" : S.led ? "on" : "off");
+            S.rec_samples, S.led < 0 ? "not controlled" : S.led ? "on" : "off");
     if (d->nb) fprintf(S.rec, "# %s: c = clear (VIS), r/g/b = bands %d / %d / %d nm, ir = NIR %d nm counts;\n"
                               "# lux is a photopic-weighted sum of the bands, uncalibrated (relative); cct not computed\n",
                        S.adev.model == 7341 ? "AS7341" : "AS7343", S.adev.nm[S.adev.r], S.adev.nm[S.adev.g],
@@ -595,7 +600,8 @@ static void take_sample(tcs_sample *s, double t)
             fsync(fileno(S.rec));
             S.rec_last_sync = mono_now();
         }
-        if (S.rec_duration > 0 && trel >= S.rec_duration) rec_stop_locked();
+        if ((S.rec_duration > 0 && trel >= S.rec_duration) || (S.rec_samples > 0 && d->h.n >= S.rec_samples))
+            rec_stop_locked();
     }
 
     /* auto-gain: keep the brightest channel (TCS34725: clear) between
@@ -931,8 +937,8 @@ static void api_live(int fd)
         sb_json(&b, d->label);
         sb_printf(&b, ",\"file\":");
         sb_json(&b, d->file);
-        sb_printf(&b, ",\"n\":%ld,\"saturated\":%ld,\"elapsed\":%.1f,\"duration\":%g},",
-                  d->h.n, d->sat, mono_now() - S.rec_t0, S.rec_duration);
+        sb_printf(&b, ",\"n\":%ld,\"saturated\":%ld,\"elapsed\":%.1f,\"duration\":%g,\"samples\":%ld},",
+                  d->h.n, d->sat, mono_now() - S.rec_t0, S.rec_duration, S.rec_samples);
     } else {
         sb_printf(&b, "\"rec\":{\"active\":0},");
     }
@@ -1052,11 +1058,17 @@ static void api_sessions(int fd)
 
 static void api_start(int fd, const char *q)
 {
-    char label[256] = "", dur[32] = "0", err[800];
+    /* default: a snapshot of SNAP_SAMPLES readings; samples=0 with seconds=N
+     * (or 0: until stopped) gives a timed recording instead */
+    char label[256] = "", dur[32] = "0", ns[32] = "", err[800];
     qparam(q, "label", label, sizeof label);
     qparam(q, "seconds", dur, sizeof dur);
+    qparam(q, "samples", ns, sizeof ns);
+    long n = ns[0] ? atol(ns) : SNAP_SAMPLES;
+    if (n < 0) n = 0;
+    if (n > 100000) n = 100000;
     pthread_mutex_lock(&S.mu);
-    int rc = rec_start_locked(label, atof(dur), err, sizeof err);
+    int rc = rec_start_locked(label, atof(dur), n, err, sizeof err);
     pthread_mutex_unlock(&S.mu);
     if (rc < 0) { respond_err(fd, 500, err); return; }
     api_live(fd);

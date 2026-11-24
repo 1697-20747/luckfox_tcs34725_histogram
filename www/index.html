@@ -148,14 +148,8 @@
       <input id="labelBox" list="labelList" maxlength="80"
              placeholder="Label, e.g. glasses lens, not blue filter" autocomplete="off">
       <datalist id="labelList"></datalist>
-      <div class="row"><label>Duration</label>
-        <select id="dur">
-          <option value="0">until stopped</option><option value="30">30 s</option>
-          <option value="60" selected>60 s</option><option value="120">2 min</option><option value="300">5 min</option>
-        </select>
-      </div>
       <div class="row">
-        <button class="primary" id="startBtn">● Record</button>
+        <button class="primary" id="startBtn">● Record snapshot</button>
         <button class="stop" id="stopBtn" disabled>Stop</button>
       </div>
       <div class="recbox" id="recBox"><span style="color:var(--dim)">Not recording</span></div>
@@ -166,8 +160,9 @@
         <dt>Session</dt><dd id="sessName">–</dd>
         <dt>Datasets</dt><dd id="sessCount">–</dd>
       </dl>
-      <div class="hint">Each press of Record starts a new dataset with the label above, from that moment
-        on. Earlier datasets and sessions are never changed or deleted.</div>
+      <div class="hint">Each press of Record saves a new dataset with the label above: a snapshot, the
+        average of the next 10 readings (a few seconds), after which recording stops by itself. The live
+        charts keep running. Earlier datasets and sessions are never changed or deleted.</div>
     </div>
 
     <div class="card">
@@ -235,10 +230,11 @@
   }
 
   // ---- controls ----
+  let recWasActive = false;
   async function record() {
     const label = $('labelBox').value.trim();
     if (!label) { $('labelBox').focus(); $('labelBox').placeholder = 'Type a label first, e.g. glasses lens, not blue filter'; return; }
-    await api('/api/start?' + new URLSearchParams({ label, seconds: $('dur').value }));
+    await api('/api/start?' + new URLSearchParams({ label }));   // a 10-reading snapshot
     poll(); pollHist(); setTimeout(loadSessions, 300);
   }
   $('startBtn').onclick = record;
@@ -544,12 +540,15 @@
       drawBars(s); drawStrip();
     }
 
-    $('startBtn').textContent = r.active ? '● Record new dataset' : '● Record';
+    if (recWasActive && !r.active) { pollHist(); loadSessions(); }   // snapshot finished: show it now
+    recWasActive = !!r.active;
+    $('startBtn').textContent = r.active ? '● Record next snapshot' : '● Record snapshot';
     $('stopBtn').disabled = !r.active;
     $('recBox').className = 'recbox' + (r.active ? ' on' : '');
     $('recBox').innerHTML = r.active
       ? '<span class="badtext">●</span> #' + r.dataset + ' <b>' + esc(r.label) + '</b><br>' +
-        '<span class="mono" style="color:var(--dim);font-size:12px">' + r.n + ' samples · ' + clock(r.elapsed) +
+        '<span class="mono" style="color:var(--dim);font-size:12px">' +
+        (r.samples ? r.n + ' / ' + r.samples + ' readings' : r.n + ' samples') + ' · ' + clock(r.elapsed) +
         (r.duration ? ' / ' + clock(r.duration) : '') + (r.saturated ? ' · <span class="badtext">' + r.saturated + ' saturated</span>' : '') + '</span>'
       : '<span style="color:var(--dim)">Not recording</span>';
   }
