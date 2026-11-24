@@ -8,6 +8,8 @@
   gains `# snapshot_samples=`; `/api/live`'s `rec` gains `samples`. The page shows the new dataset as
   soon as the snapshot ends.
 - Tested with the AS7341 simulator on the Mac (API, CSV, page).
+- Page: **Colour seen by the sensor** card, a colour wheel with the perceived colour (CIE 1931 weighting
+  of the curve → sRGB → hue and saturation) for live and each dataset, with swatches and colour names.
 
 ## 2026-11-24 — AS7341 (the "AS7343" module carries one)
 

@@ -237,6 +237,11 @@ The web page uses the same layout and style as the YOLO project's page:
   readings (the dots), not a measured spectrum: fine for seeing how a filter shifts the colour balance,
   but it can't show narrow lines or bands. **Shape only** scales each curve to its own peak, to compare
   colour without the brightness difference.
+- **Colour seen by the sensor:** a colour wheel with the overall colour of the light: the curve
+  weighted by the CIE 1931 colour-matching functions, converted to sRGB, and plotted as hue (angle) and
+  saturation (distance from the white centre), with a swatch and a name (e.g. "pale orange") for live
+  and each dataset. The sensor's own channel sensitivities aren't corrected for, so use it to compare
+  filters, not as an absolute colour measurement.
 - **Datasets in this session:** the mean normalised C/R/G/B of each dataset, and C%/R%/G%/B% relative to
   the reference dataset. The reference is the first dataset; pick another with its ◉ button.
 - **Live:** lux, CCT, C/R/G/B bars, raw and normalised counts, and how much of the sensor's range is in
