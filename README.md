@@ -193,6 +193,22 @@ Security isn't a goal for these boards: change the password (`passwd`) if one ev
 host-key alias keeps this board's key apart from the YOLO board's, which uses the same address. The tools
 use this link by default (`tools/board.sh`).
 
+**On a new laptop** (no key on the board yet):
+- **Just using it** needs nothing: plug in, open http://luckfox.local/ or http://172.32.0.70/. The
+  logger starts at boot and the board gives the laptop its address over USB.
+- **The tools** (`deploy.sh`, `check_board.sh`, `pull_logs.sh`) fall back to **ADB** over the same USB
+  cable when this laptop's SSH key isn't on the board, so they need no password either. They need `adb`
+  (`brew install --cask android-platform-tools`) and print "using ADB over USB" when they do this.
+- **SSH without a password** from that laptop: add its key once (asks for `luckfox` that one time):
+  ```bash
+  ssh-copy-id -o HostKeyAlias=luckfox-tcs34725 root@172.32.0.70
+  ```
+  The key lives on the board's root filesystem, so a reflash removes it; add it again afterwards, or
+  build it into the image as for this Mac.
+- **macOS Local Network permission:** if `ssh` or the page says "No route to host" while `ping
+  172.32.0.70` works, allow the app you're using under System Settings → Privacy & Security → Local
+  Network (Terminal usually is).
+
 ### Open the page
 
 ```bash

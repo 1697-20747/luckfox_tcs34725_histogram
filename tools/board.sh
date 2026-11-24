@@ -9,6 +9,7 @@
 #                        for the factory Ubuntu image, whose USB link is RNDIS
 #   BOARD=adb            plain adb push/shell, no SSH
 #   BOARD=root@<ip>      SSH over another network (Ethernet, WiFi)
+BOARD_SET=${BOARD:+1}
 BOARD=${BOARD:-root@172.32.0.70}
 SSH_PORT=${SSH_PORT:-2222}
 # Own host-key name: 172.32.0.70 / localhost may already belong to another board
@@ -33,5 +34,14 @@ board_push() {    # board_push localdir remotedir
     fi
 }
 if [ "$BOARD" = adb ] || [ "$BOARD" = usb ]; then need_adb; fi
+# No BOARD given and this computer's SSH key isn't on the board (a new laptop): use ADB over the same
+# USB cable instead, which needs no password. To use SSH from that laptop too, add its key once:
+# ssh-copy-id root@172.32.0.70 (password luckfox).
+if [ -z "$BOARD_SET" ] && ! ssh "${SSH_OPTS[@]}" -o ConnectTimeout=5 "$BOARD" true 2>/dev/null; then
+    if command -v adb >/dev/null && adb get-state >/dev/null 2>&1; then
+        echo "board.sh: no SSH key login to $BOARD; using ADB over USB" >&2
+        BOARD=adb
+    fi
+fi
 [ "$BOARD" = usb ] && adb forward tcp:$SSH_PORT tcp:22 >/dev/null
 true
