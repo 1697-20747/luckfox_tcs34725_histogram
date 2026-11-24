@@ -113,8 +113,18 @@
         <button id="histReset" class="small" title="Clear the live histogram (datasets keep theirs)">Reset live</button></h2>
       <div class="chips mono" id="legend"></div>
       <canvas id="hist" height="260"></canvas>
-      <div class="hint">Fraction of samples per bin, 10 bins per decade of lux. Grey: live since reset.
-        Coloured: each dataset of this session. Click a chip to hide or show it.</div>
+      <div class="hint"><b>What it shows:</b> how bright the light has been, and how often. Each reading
+        (about 2–5 a second) is sorted by its brightness into a bar; the taller the bar, the larger
+        the share of readings at that brightness. <b>Across:</b> brightness, on a log scale, so each step
+        (1, 10, 100, 1k lux…) is ten times brighter than the last; 10 bars per step. <b>Up:</b> % of readings.
+        <b>Reading it:</b> one narrow peak means steady light; a wide or double hump means the light
+        changed (clouds, a lamp switched, a hand over the sensor). A peak further right is brighter; one
+        step right is ten times brighter. With the TCS34725 the scale is lux (rough feel: ~1–50 dim room,
+        100–500 office, 1k–10k overcast outdoors, 30k+ sunlight). With the AS7341/AS7343 it is a
+        relative brightness ("rel.", not calibrated to lux): use it to compare readings, not as a light level.
+        <b>Grey:</b> live readings since Reset live. <b>Coloured:</b> each snapshot of this session (10
+        readings, so usually one narrow spike). Comparing a filter's spike with the no-filter one shows
+        how much light it blocks. Click a chip to hide or show it.</div>
     </div>
     <div class="card">
       <h2><span id="specTitle">Colour curve (estimate)</span> <span class="spacer"></span>

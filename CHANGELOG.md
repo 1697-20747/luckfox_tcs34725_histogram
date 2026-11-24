@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-11-24 (evening) — Histogram explainer
+
+- Page: the log light histogram card has a plain explainer: what the bars and axes mean, how to read
+  peaks, rough lux levels for the TCS34725, and that the AS7341/AS7343 scale is relative, not lux.
+
 ## 2026-11-24 (evening) — Smaller colour wheel, artist colour names
 
 - The colour wheel is smaller (110 px) and the card grows only with the number of datasets.
