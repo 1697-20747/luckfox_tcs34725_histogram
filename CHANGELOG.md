@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-11-24 (evening) — Smaller colour wheel, artist colour names
+
+- The colour wheel is smaller (110 px) and the card grows only with the number of datasets.
+- Colours are named after the nearest of the 12 colours of the artist's (RYB) colour wheel, marked
+  primary, secondary or tertiary, "pale" for tints and "white" when almost colourless.
+
 ## 2026-11-24 (later) — Record takes a snapshot
 
 - **● Record snapshot** saves the next 10 readings as the dataset (their average and histogram) and

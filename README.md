@@ -255,8 +255,10 @@ The web page uses the same layout and style as the YOLO project's page:
   colour without the brightness difference.
 - **Colour seen by the sensor:** a colour wheel with the overall colour of the light: the curve
   weighted by the CIE 1931 colour-matching functions, converted to sRGB, and plotted as hue (angle) and
-  saturation (distance from the white centre), with a swatch and a name (e.g. "pale orange") for live
-  and each dataset. The sensor's own channel sensitivities aren't corrected for, so use it to compare
+  saturation (distance from the white centre), with a swatch for live and each dataset. Each is named
+  after the nearest of the 12 colours of the artist's colour wheel: primaries (red, yellow, blue),
+  secondaries (orange, green, violet) and tertiaries (red-orange, yellow-green, blue-violet…), with
+  "pale" for a tint and "white" when almost colourless. The sensor's own channel sensitivities aren't corrected for, so use it to compare
   filters, not as an absolute colour measurement.
 - **Datasets in this session:** the mean normalised C/R/G/B of each dataset, and C%/R%/G%/B% relative to
   the reference dataset. The reference is the first dataset; pick another with its ◉ button.

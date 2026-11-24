@@ -132,10 +132,12 @@
     </div>
     <div class="card">
       <h2>Colour seen by the sensor</h2>
-      <canvas id="wheel" height="220"></canvas>
+      <canvas id="wheel" height="130"></canvas>
       <div class="hint">The overall colour of the light reaching the sensor: the curve above weighted by
         the eye's colour response (CIE 1931) and shown as hue (angle) and saturation (distance from the
-        white centre). Hollow ring: live. Dots: dataset means, same colours as above. A rough guide: the
+        white centre). Each gets the nearest of the 12 colours of the artist's colour wheel (primary,
+        secondary or tertiary; "pale" when it is a tint, "white" when almost colourless). Hollow ring: live.
+        Dots: dataset means, same colours as above. A rough guide: the
         sensor's own channel sensitivities are not corrected for, so white light may sit a little off
         centre; compare filters with each other, not with absolute colour.</div>
     </div>
@@ -492,6 +494,10 @@
     1.056 * lobe(l, 599.8, 37.9, 31.0) + 0.362 * lobe(l, 442.0, 16.0, 26.7) - 0.065 * lobe(l, 501.1, 20.4, 26.2),
     0.821 * lobe(l, 568.8, 46.9, 40.5) + 0.286 * lobe(l, 530.9, 16.3, 31.1),
     1.217 * lobe(l, 437.0, 11.8, 36.0) + 0.681 * lobe(l, 459.0, 26.0, 13.8)]);
+  const ART = [[0, 'Red', 'primary'], [18, 'Red-orange', 'tertiary'], [32, 'Orange', 'secondary'],
+    [46, 'Yellow-orange', 'tertiary'], [60, 'Yellow', 'primary'], [90, 'Yellow-green', 'tertiary'],
+    [125, 'Green', 'secondary'], [175, 'Blue-green', 'tertiary'], [225, 'Blue', 'primary'],
+    [255, 'Blue-violet', 'tertiary'], [280, 'Violet', 'secondary'], [325, 'Red-violet', 'tertiary']];
   function perceived(m) {   // -> {hue 0..360, sat 0..1, hex, name} or null
     let X = 0, Y = 0, Z = 0;
     CMF.forEach(([l, x, y, z]) => { const v = Math.max(0, curve(m, l)); X += v * x; Y += v * y; Z += v * z; });
@@ -506,13 +512,26 @@
     if (hue < 0) hue += 360;
     const gam = (v) => Math.round(255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055));
     const hex = '#' + rgb.map((v) => gam(v).toString(16).padStart(2, '0')).join('');
-    const names = [[15, 'red'], [40, 'orange'], [65, 'yellow'], [150, 'green'], [190, 'cyan'], [250, 'blue'], [290, 'violet'], [335, 'magenta'], [360, 'red']];
-    const name = sat < 0.12 ? 'near white' : (sat < 0.35 ? 'pale ' : '') + names.find(([h]) => hue < h)[1];
-    return { hue, sat, hex, name };
+    // nearest of the 12 colours of the artist's (RYB) colour wheel: primaries, secondaries,
+    // tertiaries, placed at their screen (RGB) hues; pale = a tint, white when nearly unsaturated
+    let art = ART[0], best = 360;
+    ART.forEach((a) => { const dh = Math.abs(((hue - a[0] + 540) % 360) - 180); if (dh < best) { best = dh; art = a; } });
+    const name = sat < 0.12 ? 'White' : (sat < 0.35 ? 'Pale ' + art[1].toLowerCase() : art[1]);
+    return { hue, sat, hex, name, kind: sat < 0.12 ? '' : art[2] };
   }
   function drawWheel(H) {
+    const rows = [];   // [outline colour or null, label, perceived]
+    const live = liveRGB && !hidden.has('live') ? perceived(liveRGB) : null;
+    if (live) rows.push([null, 'live', live]);
+    (H ? H.datasets : []).forEach((d) => {
+      if (!d.hist.n || hidden.has(String(d.dataset))) return;
+      const p = perceived(d.mean);
+      if (p) rows.push([colorOf(d.dataset), '#' + d.dataset + ' ' + d.label, p]);
+    });
+    const shown = rows.slice(0, 12), RH = 30;
+    $('wheel')._h = Math.max(130, 8 + shown.length * RH);   // grows with the list
     const [ctx, w, h] = canvas('wheel');
-    const R = (h - 20) / 2, cx = R + 10, cy = h / 2;
+    const R = 55, cx = R + 6, cy = R + 6;
     for (let a = 0; a < 360; a += 2) {   // hue ring, red at the top, clockwise
       ctx.fillStyle = 'hsl(' + a + ',100%,50%)';
       ctx.beginPath(); ctx.moveTo(cx, cy);
@@ -522,35 +541,32 @@
     gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
     ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.fill();
     const pos = (p) => { const t = (p.hue - 90) * Math.PI / 180; return [cx + R * p.sat * Math.cos(t), cy + R * p.sat * Math.sin(t)]; };
-    const rows = [];
-    (H ? H.datasets : []).forEach((d) => {
-      if (!d.hist.n || hidden.has(String(d.dataset))) return;
-      const p = perceived(d.mean);
-      if (!p) return;
+    rows.slice(live ? 1 : 0).forEach(([col, , p]) => {
       const [x, y] = pos(p);
-      ctx.fillStyle = colorOf(d.dataset); ctx.strokeStyle = '#000'; ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.arc(x, y, 6, 0, 7); ctx.fill(); ctx.stroke();
-      rows.push([colorOf(d.dataset), '#' + d.dataset + ' ' + d.label, p]);
+      ctx.fillStyle = col; ctx.strokeStyle = '#000'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(x, y, 5, 0, 7); ctx.fill(); ctx.stroke();
     });
-    const live = liveRGB && !hidden.has('live') ? perceived(liveRGB) : null;
     if (live) {
       const [x, y] = pos(live);
-      ctx.lineWidth = 3; ctx.strokeStyle = '#000'; ctx.beginPath(); ctx.arc(x, y, 9, 0, 7); ctx.stroke();
-      ctx.lineWidth = 1.5; ctx.strokeStyle = '#fff'; ctx.beginPath(); ctx.arc(x, y, 9, 0, 7); ctx.stroke();
-      rows.unshift([null, 'live', live]);
+      ctx.lineWidth = 3; ctx.strokeStyle = '#000'; ctx.beginPath(); ctx.arc(x, y, 7, 0, 7); ctx.stroke();
+      ctx.lineWidth = 1.5; ctx.strokeStyle = '#fff'; ctx.beginPath(); ctx.arc(x, y, 7, 0, 7); ctx.stroke();
     }
     ctx.lineWidth = 1;
-    const tx = cx + R + 24;
-    if (!rows.length) { ctx.fillStyle = css('--dim'); ctx.fillText('waiting for readings…', tx, cy); return; }
-    rows.slice(0, 7).forEach(([col, label, p], i) => {
-      const y = 14 + i * 28;
-      ctx.fillStyle = p.hex; ctx.fillRect(tx, y - 10, 26, 20);
-      ctx.strokeStyle = col || css('--dim'); ctx.lineWidth = 2; ctx.strokeRect(tx, y - 10, 26, 20); ctx.lineWidth = 1;
+    const tx = cx + R + 20;
+    if (!shown.length) { ctx.fillStyle = css('--dim'); ctx.fillText('waiting for readings…', tx, cy); return; }
+    shown.forEach(([col, label, p], i) => {
+      const y = 16 + i * RH;
+      ctx.fillStyle = p.hex; ctx.fillRect(tx, y - 11, 24, 22);
+      ctx.strokeStyle = col || css('--dim'); ctx.lineWidth = 2; ctx.strokeRect(tx, y - 11, 24, 22); ctx.lineWidth = 1;
       ctx.fillStyle = css('--text');
-      const txt = label.length > 24 ? label.slice(0, 23) + '…' : label;
-      ctx.fillText(txt, tx + 34, y - 1);
+      ctx.font = '600 12px ui-sans-serif, system-ui, sans-serif';
+      ctx.fillText(p.name, tx + 32, y - 1);
+      const nw = ctx.measureText(p.name).width;
+      ctx.font = '11px ui-monospace, Menlo, monospace';
       ctx.fillStyle = css('--dim');
-      ctx.fillText(p.name + ' · ' + Math.round(p.hue) + '° · ' + Math.round(100 * p.sat) + '%', tx + 34, y + 11);
+      if (p.kind) ctx.fillText(p.kind, tx + 38 + nw, y - 1);
+      const txt = label.length > 28 ? label.slice(0, 27) + '…' : label;
+      ctx.fillText(txt + ' · ' + Math.round(p.hue) + '° · ' + Math.round(100 * p.sat) + '%', tx + 32, y + 12);
     });
   }
 
