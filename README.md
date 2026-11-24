@@ -292,8 +292,8 @@ With an AS734x the CSV columns `c r g b` hold the clear channel and the bands ne
 analysis scripts keep working. The bands follow as extra columns named by wavelength (`f405 … nir855`
 or `f415 … nir910` raw, the same with `_n` per ms·gain), and `datasets.tsv` gets the per-band means.
 The CSV header says which chip recorded it. **Both AS734x drivers are tested against the simulator**
-(`make sim` with `--sensor as7343` or `as7341`); the AS7341's ID and register defaults were read on the
-board, but its measurement path hasn't run on the board yet.
+(`make sim` with `--sensor as7343` or `as7341`); the AS7341 also runs on the board (2026-11-24: 9 bands
+at about 2.5 readings per second, LED switch working). The AS7343 path is still untested on hardware.
 
 ## Data
 

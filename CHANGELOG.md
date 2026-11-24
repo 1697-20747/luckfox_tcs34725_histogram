@@ -13,8 +13,10 @@
 - Page: sensor labels, spectrum title, hint and wavelength range follow the chip's bands; dataset
   curves use their own wavelengths.
 - `check_board.sh` reads the AS7341 ID (read-only).
-- Tested with all three simulators on the Mac (API, recording, session reload, page). On the board:
-  the chip's ID and register defaults read by hand; the logger itself not yet run on the board.
+- Tested with all three simulators on the Mac (API, recording, session reload, page), and on the
+  board: deployed, the logger finds the AS7341 (ID 0x24), reads all 9 bands at about 2.5 readings per
+  second in room light, and the page's LED switch lights the module's LED.
+- `tools/board.sh`: dropped `tar -m`, which the board's BusyBox tar rejects (deploy failed on it).
 
 ## 2026-11-10 (later) — AS7343 spectral sensor, either chip
 
