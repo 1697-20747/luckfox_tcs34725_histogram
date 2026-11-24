@@ -8,6 +8,8 @@
 - The Record card is titled **Record Test Scenario**. The Stop button is gone (snapshots stop by
   themselves); `/api/stop` stays for scripts.
 - Save page leaves out the Shut down button; the Record card is in the saved copy.
+- When the board comes back after being unreachable (Mac asleep, cable pulled, board restarted) the
+  page re-sends the clock and refreshes the charts and session list, without a reload.
 
 ## 2026-11-24 (evening) — Histogram explainer, Save page
 

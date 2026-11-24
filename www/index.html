@@ -606,10 +606,16 @@
   }
 
   // ---- polling ----
+  let wasOffline = false;
+  const sendTime = () => fetch('/api/time?epoch_ms=' + Date.now(), { cache: 'no-store' }).catch(() => {});
   async function poll() {
     let s;
     try { s = await fetch('/api/live', { cache: 'no-store' }).then((r) => r.json()); } catch (e) { s = null; }
-    if (!s) { setPill('bad', 'Board offline'); return; }
+    if (!s) { wasOffline = true; setPill('bad', 'Board offline'); return; }
+    if (wasOffline) {   // back after a Mac sleep, a cable pull or a board restart
+      wasOffline = false;
+      sendTime(); pollHist(); loadSessions();
+    }
     const r = s.rec;
     if (!s.ok) setPill('bad', 'Sensor: ' + s.error);
     else if (r.active) setPill('rec', 'Recording #' + r.dataset + ': ' + r.label);
@@ -736,7 +742,7 @@
 
   // The board has no clock battery: give it this browser's time on load
   // (it only changes its clock if it is more than 2 s off, and not while recording).
-  fetch('/api/time?epoch_ms=' + Date.now(), { cache: 'no-store' }).catch(() => {});
+  sendTime();
 
   window.addEventListener('resize', () => { drawStrip(); if (lastH) { drawHist(lastH); drawSpec(lastH); drawWheel(lastH); } });
   $('specNorm').onchange = () => drawSpec(lastH);
