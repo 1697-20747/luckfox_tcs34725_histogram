@@ -29,7 +29,7 @@ board_push() {    # board_push localdir remotedir
     if [ "$BOARD" = adb ]; then
         adb shell "rm -rf $2 && mkdir -p $2" && adb push "$1/." "$2/" >/dev/null
     else
-        board_ssh "rm -rf $2 && mkdir -p $2" && COPYFILE_DISABLE=1 tar --no-xattrs -cf - -C "$1" . | board_ssh "tar -xmf - -C $2"
+        board_ssh "rm -rf $2 && mkdir -p $2" && COPYFILE_DISABLE=1 tar --no-xattrs -cf - -C "$1" . | board_ssh "tar -xf - -C $2"
     fi
 }
 if [ "$BOARD" = adb ] || [ "$BOARD" = usb ]; then need_adb; fi
