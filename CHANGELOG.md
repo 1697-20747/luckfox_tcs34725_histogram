@@ -1,9 +1,12 @@
 # Changelog
 
-## 2026-11-24 (evening) — Histogram explainer
+## 2026-11-24 (evening) — Histogram explainer, Save page
 
-- Page: the log light histogram card has a plain explainer: what the bars and axes mean, how to read
-  peaks, rough lux levels for the TCS34725, and that the AS7341/AS7343 scale is relative, not lux.
+- Page: the log light histogram card has a short plain explainer (axes, how to read peaks, lux on the
+  TCS34725 vs relative brightness on the AS734x).
+- **⬇ Save page** (top right) downloads the whole dashboard as it is now as one static HTML file
+  (`dashboard_<session>_<time>.html`): charts as pictures, settings frozen, no scripts, opens offline.
+  Its CSV links point at the board.
 
 ## 2026-11-24 (evening) — Smaller colour wheel, artist colour names
 

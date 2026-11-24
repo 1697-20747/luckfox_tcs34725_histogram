@@ -93,6 +93,7 @@
   .sess .t { color: var(--dim); white-space: nowrap; }
   .cur { color: var(--accent); font-weight: 600; }
   .warntext { color: var(--warn); }
+  .snapnote { padding: 8px 16px; font-size: 12px; color: var(--dim); border-bottom: 1px solid var(--line); }
   .badtext { color: var(--bad); }
 </style>
 </head>
@@ -103,6 +104,8 @@
     <div class="sub">TCS34725 / AS7343 / AS7341 light logger · lens filter logger</div>
   </div>
   <div id="pill" class="pill"><span class="dot"></span><span id="pillText">Connecting…</span></div>
+  <button id="savePage" class="small" style="margin:0"
+    title="Save the whole dashboard as it is now, as one HTML file (charts as pictures) to keep for reference">⬇ Save page</button>
 </header>
 
 <main>
@@ -113,18 +116,10 @@
         <button id="histReset" class="small" title="Clear the live histogram (datasets keep theirs)">Reset live</button></h2>
       <div class="chips mono" id="legend"></div>
       <canvas id="hist" height="260"></canvas>
-      <div class="hint"><b>What it shows:</b> how bright the light has been, and how often. Each reading
-        (about 2–5 a second) is sorted by its brightness into a bar; the taller the bar, the larger
-        the share of readings at that brightness. <b>Across:</b> brightness, on a log scale, so each step
-        (1, 10, 100, 1k lux…) is ten times brighter than the last; 10 bars per step. <b>Up:</b> % of readings.
-        <b>Reading it:</b> one narrow peak means steady light; a wide or double hump means the light
-        changed (clouds, a lamp switched, a hand over the sensor). A peak further right is brighter; one
-        step right is ten times brighter. With the TCS34725 the scale is lux (rough feel: ~1–50 dim room,
-        100–500 office, 1k–10k overcast outdoors, 30k+ sunlight). With the AS7341/AS7343 it is a
-        relative brightness ("rel.", not calibrated to lux): use it to compare readings, not as a light level.
-        <b>Grey:</b> live readings since Reset live. <b>Coloured:</b> each snapshot of this session (10
-        readings, so usually one narrow spike). Comparing a filter's spike with the no-filter one shows
-        how much light it blocks. Click a chip to hide or show it.</div>
+      <div class="hint">How often the light was at each brightness. <b>Across:</b> brightness, log scale
+        (each step is 10× brighter; lux on the TCS34725, relative "rel." on the AS734x). <b>Up:</b> % of
+        readings. One narrow peak = steady light; wide or double = it changed; further right = brighter.
+        <b>Grey:</b> live since Reset. <b>Coloured:</b> snapshots; click a chip to hide or show.</div>
     </div>
     <div class="card">
       <h2><span id="specTitle">Colour curve (estimate)</span> <span class="spacer"></span>
@@ -664,6 +659,49 @@
     $('histSession').textContent = H.session;
     drawHist(H); drawSpec(H); drawWheel(H); drawCmp(H);
   }
+
+  // ⬇ Save page: a static copy of the dashboard as it is right now. Charts become PNG pictures,
+  // settings are frozen, scripts are dropped; one self-contained .html file, opens anywhere offline.
+  // CSV links point back at the board (they work while the board is reachable).
+  function savePage() {
+    const live = [...document.querySelectorAll('canvas')];
+    const doc = document.documentElement.cloneNode(true);
+    doc.querySelectorAll('canvas').forEach((cv, i) => {
+      const img = document.createElement('img');
+      img.src = live[i].toDataURL('image/png');
+      img.alt = live[i].id;
+      img.style.cssText = 'width:100%;display:block;height:' + live[i].style.height;
+      cv.replaceWith(img);
+    });
+    const liveIn = [...document.querySelectorAll('input, select')];
+    doc.querySelectorAll('input, select').forEach((el, i) => {
+      const src = liveIn[i];
+      if (src.type === 'checkbox') { if (src.checked) el.setAttribute('checked', ''); else el.removeAttribute('checked'); }
+      else if (el.tagName === 'SELECT') [...el.options].forEach((o, k) => { if (k === src.selectedIndex) o.setAttribute('selected', ''); else o.removeAttribute('selected'); });
+      else el.setAttribute('value', src.value);
+      el.setAttribute('disabled', '');
+    });
+    doc.querySelectorAll('button').forEach((b) => b.setAttribute('disabled', ''));
+    doc.querySelectorAll('script, #savePage').forEach((n) => n.remove());
+    doc.querySelectorAll('a[href^="/"]').forEach((a) => a.setAttribute('href', location.origin + a.getAttribute('href')));
+    doc.querySelectorAll('details').forEach((d) => d.setAttribute('open', ''));
+    const now = new Date(), pad = (n) => String(n).padStart(2, '0');
+    const stamp = now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate()) + '-' + pad(now.getHours()) + pad(now.getMinutes()) + pad(now.getSeconds());
+    const note = document.createElement('div');
+    note.className = 'snapnote';
+    note.textContent = 'Static copy saved ' + now.toLocaleString() + ' from ' + location.host +
+      ' (session ' + ($('histSession').textContent || '?') + '). Not live: charts are pictures and controls do nothing. ' +
+      'The CSV links download from the board while it is connected.';
+    doc.querySelector('header').after(note);
+    const title = doc.querySelector('title'); if (title) title.textContent += ' · ' + stamp;
+    const html = '<!doctype html>\n' + doc.outerHTML;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+    a.download = 'dashboard_' + (($('histSession').textContent || 'session').replace(/[^\w.-]+/g, '_')) + '_' + stamp + '.html';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+  $('savePage').onclick = savePage;
 
   async function loadSessions() {
     let F;

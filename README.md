@@ -260,6 +260,10 @@ The web page uses the same layout and style as the YOLO project's page:
   secondaries (orange, green, violet) and tertiaries (red-orange, yellow-green, blue-violet…), with
   "pale" for a tint and "white" when almost colourless. The sensor's own channel sensitivities aren't corrected for, so use it to compare
   filters, not as an absolute colour measurement.
+- **⬇ Save page** (top right): downloads the whole dashboard as it is now as one static HTML file
+  (`dashboard_<session>_<time>.html`) to keep for reference. Charts are saved as pictures, settings are
+  frozen and there are no scripts, so it opens offline in any browser. Its CSV links download from the
+  board while it is connected.
 - **Datasets in this session:** the mean normalised C/R/G/B of each dataset, and C%/R%/G%/B% relative to
   the reference dataset. The reference is the first dataset; pick another with its ◉ button.
 - **Live:** lux, CCT, C/R/G/B bars, raw and normalised counts, and how much of the sensor's range is in
