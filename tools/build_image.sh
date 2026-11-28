@@ -24,6 +24,16 @@ if ! docker volume inspect $VOL >/dev/null 2>&1; then
     docker run --rm -u root --platform linux/amd64 -v luckfox-sdk:/src:ro -v $VOL:/dst luckfox-sdk cp -a /src/. /dst/
 fi
 
+# Passwordless SSH: build the builder's own public key into the image (root's
+# authorized_keys; not kept in git). SSH_PUBKEY=<file> picks another key.
+AK="$ROOT/buildroot/overlay-tcs/root/.ssh/authorized_keys"
+mkdir -p "$(dirname "$AK")"
+KEY="${SSH_PUBKEY:-}"
+[ -n "$KEY" ] || for k in ~/.ssh/id_ed25519.pub ~/.ssh/id_ecdsa.pub ~/.ssh/id_rsa.pub; do [ -f "$k" ] && { KEY=$k; break; }; done
+if [ -n "$KEY" ]; then cp "$KEY" "$AK"; echo "SSH key in the image: $KEY"
+else : > "$AK"; echo "No SSH public key found (~/.ssh/id_*.pub): the image takes the password only"; fi
+chmod 600 "$AK"
+
 "${RUN[@]}" env BARE=$BARE bash /work/buildroot/prepare_sdk.sh
 
 STAMP=$(date +%Y%m%d-%H%M)

@@ -8,3 +8,5 @@ __pycache__/
 *.local.md
 board_backup/
 log/
+buildroot/overlay-tcs/root/.ssh/authorized_keys
+specifications/

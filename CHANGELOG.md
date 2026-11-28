@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-11-28 — Public repository
+
+- `tools/build_image.sh` builds the builder's own SSH public key into the image (root's
+  `authorized_keys`, `SSH_PUBKEY=<file>` to choose); the key file is no longer kept in git. `specifications/`
+  (vendor datasheets) stays out of git.
+
 ## 2026-11-24 (late night) — Restart button
 
 - Page: green **↻ Restart** button beside **⏻ Shut down**, which is now red. `/api/reboot?confirm=1`

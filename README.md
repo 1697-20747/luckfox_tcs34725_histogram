@@ -188,7 +188,9 @@ ssh -o HostKeyAlias=luckfox-tcs34725 root@172.32.0.70
 ```
 
 Login: root, password **`luckfox`** (Luckfox's factory password), from any laptop and any network.
-`~/.ssh/id_ed25519.pub` from this Mac is also built into the image, so the tools log in with no password.
+The public SSH key of whoever builds the image (`~/.ssh/id_ed25519.pub`, else `id_ecdsa`/`id_rsa`, or
+`SSH_PUBKEY=<file>`) is built into it by `tools/build_image.sh`, so the tools log in with no password.
+The key is not kept in git.
 Security isn't a goal for these boards: change the password (`passwd`) if one ever matters. The
 host-key alias keeps this board's key apart from the YOLO board's, which uses the same address. The tools
 use this link by default (`tools/board.sh`).
