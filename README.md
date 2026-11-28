@@ -261,8 +261,9 @@ The web page uses the same layout and style as the YOLO project's page:
   saturation (distance from the white centre), with a swatch for live and each dataset. Each is named
   after the nearest of the 12 colours of the artist's colour wheel: primaries (red, yellow, blue),
   secondaries (orange, green, violet) and tertiaries (red-orange, yellow-green, blue-violet…), with
-  "pale" for a tint and "white" when almost colourless. The sensor's own channel sensitivities aren't corrected for, so use it to compare
-  filters, not as an absolute colour measurement.
+  "pale" for a tint and "white" when almost colourless. Without the lamp calibration (see
+  [Calibration](#calibration)) the sensor's own channel sensitivities aren't corrected for, so use it to
+  compare filters, not as an absolute colour measurement.
 - **⏻ Shut down** (top right): asks first, saves any recording, then powers the board off. Unplug it
   once its LEDs settle (about 10 s). Plugging it back in boots it and the logger starts by itself
   (installed as a boot service by `deploy.sh`); the page reconnects on its own.
@@ -295,6 +296,66 @@ with its datasets and histograms reloaded.
    Repeat for each filter.
 5. Recommended: record the reference again at the end. If the two runs agree, the light was stable.
 6. The **Datasets** table shows the transmission percentages right away. For the full analysis, see below.
+
+## Calibration
+
+Optional, AS7341/AS7343 only. Out of the box the logger gives **relative** numbers: fine for comparing
+filters with each other (the chip's quirks cancel in a ratio), not for absolute colour or lux. Three steps
+in the page's **Calibration** card fix most of that with equipment an amateur can get for about £20–40.
+Each step averages the next 10 readings, so keep everything still for a few seconds. The result is kept on
+the board (`/userdata/tcs_logs/calibration.txt`), survives restarts and redeploys, and every CSV notes
+which calibration it used. Raw counts in the CSVs always stay as measured; the `*_n` band columns,
+`r_n/g_n/b_n` and `lux` have it applied, so a recording can be re-worked later either way.
+
+**What you need**
+
+| Item | Cost | Used for |
+|---|---|---|
+| Black electrical tape, a lens cap or kitchen foil | ~£1 | dark step |
+| A clear (not frosted or coloured) **halogen** or **incandescent** bulb, with its colour temperature on the box (2700–3000 K for household halogens; photographic "3200 K" lamps are best) | £3–15 | lamp step: a hot tungsten filament is very nearly a blackbody, whose spectrum is known exactly from its temperature (Planck's law) |
+| A basic digital **lux meter** (stated accuracy around ±4–5% of reading) | £15–30 | lux step. Lux meters are calibrated with CIE illuminant A, which *is* a 2856 K tungsten lamp, so they are at their most accurate under the same halogen lamp |
+| A dark room | | keeps daylight and LED lighting out of the lamp and lux steps |
+
+A phone's light sensor is not good enough for the lux step (often 20–30% off); LED bulbs are no use for
+the lamp step (their spectrum isn't a blackbody and varies by make).
+
+**Steps** (fix the gain and integration you will use, auto-gain **off**)
+
+1. **Dark.** Cover the sensor completely and press **1 · Dark**. This measures the small per-band
+   offset the chip reads in no light and subtracts it from then on. It matters only in dim light.
+2. **Lamp.** Room dark, halogen lamp at full power (not dimmed: dimming lowers its colour temperature),
+   warmed up for a few minutes, 30–100 cm from the sensor and facing it squarely. Adjust the distance or gain
+   so that "Range" is 20–70% and nothing saturates. Enter the lamp's colour temperature (2850 K if the
+   box doesn't say) and press **2 · Lamp**. The logger compares each band with the Planck curve for that
+   temperature and stores a correction factor per band, scaled so the 555 nm band keeps its value.
+   The spectrum curve and the colour wheel are corrected from then on.
+3. **Lux.** Same lamp. Put the lux meter's sensor right beside this one, facing the same way, at the
+   same distance. Enter the meter's reading and press **3 · Lux**. "Light (rel.)" becomes "Lux", and
+   the histogram's axis changes to lux (press **Reset live** to clear the older relative readings).
+
+Redo steps 2 and 3 if you change the gain or integration a lot, fit a different sensor, or put a window or
+diffuser in front of it. **Clear calibration** goes back to relative units.
+
+**Expected error ranges**
+
+The chip figures are from the AS7343 datasheet (ams-OSRAM DS001046 v6-00, optical characteristics at
+25 °C). The AS7341 is the same family and should be similar, but its own datasheet figures weren't checked
+here. The rest are estimates from how the method works, not measurements.
+
+| Quantity | Without calibration | With calibration | Why |
+|---|---|---|---|
+| Sensitivity of each band, chip to chip | ±25% (some bands −25%/+35%) | corrected by the lamp step | datasheet min/typ/max responsivity per channel |
+| Shape of the spectrum (one band against another) | up to ~30% between bands | ~±4–6% (480–680 nm), ~±8–11% (415–445 nm), ~±12% (910 nm), relative to 555 nm | limited by how well the lamp's temperature is known: ±100 K tilts the Planck curve by those amounts (calculated). Quartz/UV-blocking envelopes may cut a few % more off the 415 nm band |
+| Lux | relative units only | about ±5% under the halogen lamp; about ±10% under LEDs and daylight (estimate) | the meter's own accuracy, plus the error of building V(λ) from 8–12 bands and the meter's own spectral mismatch away from tungsten light |
+| Changing gain | ±5% per setting (±10–20% at 1024×/2048×) | not corrected | datasheet gain-ratio tolerances: keep one gain for a whole comparison, auto-gain off |
+| Noise and dark offset | 0.05% of full scale noise (100 ms); 0–5 dark counts | dark removed | datasheet. Keep "Range" above ~10%: at 1% of full scale a few counts are already several % |
+| Filter transmission (filter / no filter, same set-up) | ±1–3% (estimate) | ±1–3% (estimate) | the chip's sensitivity cancels in the ratio, so calibration hardly matters; what's left is lamp drift and putting the filter back the same way. Record the reference again at the end to check |
+
+Things no calibration removes: the sensor sees a 40° half-cone (datasheet), and its interference filters
+shift to shorter wavelengths for light arriving at an angle, so keep the geometry the same between
+readings. Lamps that flicker (most LED bulbs, fluorescent tubes) are best measured with integration times
+of 100 ms or more. And this is not a laboratory spectrometer: with 8–12 bands about 20–50 nm wide, narrow
+spectral features are smoothed out whatever the calibration.
 
 ## Which sensor
 
@@ -449,6 +510,7 @@ be tested end to end. For the AS7343 or AS7341:
 | `/api/sessions` | every session and its datasets |
 | `/files/<session>/<file>`, `/files/<session>/all.csv` | download a dataset, or a whole session as one CSV |
 | `/api/poweroff?confirm=1`, `/api/reboot?confirm=1` | saves any recording, flushes the disks and powers the board off / restarts it (the page's ⏻ Shut down / ↻ Restart) |
+| `/api/cal`, `/api/cal/dark`, `/api/cal/lamp?cct=2850`, `/api/cal/lux?lux=<meter>`, `/api/cal/clear?what=dark\|lamp\|lux\|all` | calibration status; the three steps (each waits for 10 readings); clear (AS734x only) |
 | `/api/time?epoch_ms=…` | the page sets the board clock (no RTC battery); ignored while recording |
 
 ### Settings

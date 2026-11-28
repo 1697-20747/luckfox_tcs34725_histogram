@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-11-28 — Calibration
+
+- **Calibration** card (AS7341/AS7343): 1 dark (sensor covered), 2 halogen/incandescent lamp of known
+  colour temperature (per-band factors from Planck's law, 555 nm band unchanged), 3 lux meter reading
+  (lux scale). Each averages the next 10 readings. Kept in `<logdir>/calibration.txt`; applied to the
+  `*_n` band columns, r_n/g_n/b_n and lux (raw counts stay raw); each CSV header notes the calibration.
+  `/api/cal[/dark|/lamp?cct=|/lux?lux=|/clear?what=]`. With the lux step done the page shows lux, not "rel.".
+- README **Calibration**: equipment an amateur can get (tape, a halogen bulb, a £15–30 lux meter), the
+  steps, and expected error ranges from the AS7343 datasheet plus estimates for the method.
+- Tested in the simulator only; the board was not connected.
+
 ## 2026-11-28 — Public repository
 
 - `tools/build_image.sh` builds the builder's own SSH public key into the image (root's

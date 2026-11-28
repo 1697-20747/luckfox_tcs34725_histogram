@@ -180,21 +180,109 @@ static double photopic(double nm)   /* CIE V(lambda), Gaussian approximation */
     double um = nm / 1000 - 0.559;
     return nm >= 780 ? 0 : 1.019 * exp(-285.4 * um * um);
 }
+/* ---- calibration (AS7341 / AS7343) --------------------------------------
+ * Three optional steps, each from the average of the next CAL_N readings,
+ * kept in <logdir>/calibration.txt so they survive restarts and redeploys:
+ *   dark  sensor covered: per-band offset (counts per ms*gain), subtracted
+ *   lamp  a halogen / incandescent lamp of known colour temperature (a near
+ *         blackbody): per-band factors that make the measured shape match
+ *         Planck's law, scaled so the band nearest 555 nm keeps its value
+ *   lux   a lux meter reading beside the sensor: scales the photopic sum to lux
+ * Raw counts in the CSVs stay raw; the *_n band columns and lux are calibrated. */
+#define CAL_N 10
+static struct {
+    pthread_mutex_t mu;
+    int model, nb, nm[12];
+    int have_dark, have_lamp, have_lux;
+    double dark[12], corr[12], lamp_cct, lux_k, lux_ref;
+    char dark_at[24], lamp_at[24], lux_at[24];
+    double sum[12]; int n, want;          /* capture of the next CAL_N uncalibrated readings */
+} CAL = {.mu = PTHREAD_MUTEX_INITIALIZER};
+
+static double planck(double nm, double T)   /* relative spectral radiance */
+{
+    double l = nm * 1e-9;
+    return 1.0 / (pow(l, 5) * (exp(1.4388e-2 / (l * T)) - 1.0));
+}
+
+static void cal_path(char *p, size_t n) { snprintf(p, n, "%s/calibration.txt", opt_logdir); }
+
+static void cal_save_locked(void)
+{
+    char p[600], tmp[620];
+    cal_path(p, sizeof p);
+    snprintf(tmp, sizeof tmp, "%s.new", p);
+    FILE *f = fopen(tmp, "w");
+    if (!f) { fprintf(stderr, "tcs_logger: cannot write %s\n", tmp); return; }
+    fprintf(f, "# tcs_logger calibration (see README: Calibration)\nmodel=%d\nnb=%d\n", CAL.model, CAL.nb);
+    if (CAL.have_dark) { fprintf(f, "dark_at=%s\ndark=", CAL.dark_at); for (int i = 0; i < CAL.nb; i++) fprintf(f, "%s%.6g", i ? "," : "", CAL.dark[i]); fprintf(f, "\n"); }
+    if (CAL.have_lamp) { fprintf(f, "lamp_at=%s\nlamp_cct=%.0f\ncorr=", CAL.lamp_at, CAL.lamp_cct); for (int i = 0; i < CAL.nb; i++) fprintf(f, "%s%.6g", i ? "," : "", CAL.corr[i]); fprintf(f, "\n"); }
+    if (CAL.have_lux) fprintf(f, "lux_at=%s\nlux_ref=%.6g\nlux_k=%.6g\n", CAL.lux_at, CAL.lux_ref, CAL.lux_k);
+    fflush(f); fsync(fileno(f)); fclose(f);
+    rename(tmp, p);
+}
+
+static void cal_list(const char *v, double *out, int nb)
+{
+    for (int i = 0; i < nb && v && *v; i++) { out[i] = atof(v); v = strchr(v, ','); if (v) v++; }
+}
+
+static void cal_load(void)
+{
+    char p[600], line[512];
+    cal_path(p, sizeof p);
+    FILE *f = fopen(p, "r");
+    if (!f) return;
+    pthread_mutex_lock(&CAL.mu);
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *v = strchr(line, '=');
+        if (line[0] == '#' || !v) continue;
+        *v++ = 0;
+        if (!strcmp(line, "model")) CAL.model = atoi(v);
+        else if (!strcmp(line, "nb")) CAL.nb = atoi(v) > 12 ? 12 : atoi(v);
+        else if (!strcmp(line, "dark")) { cal_list(v, CAL.dark, CAL.nb); CAL.have_dark = 1; }
+        else if (!strcmp(line, "dark_at")) snprintf(CAL.dark_at, sizeof CAL.dark_at, "%s", v);
+        else if (!strcmp(line, "corr")) { cal_list(v, CAL.corr, CAL.nb); CAL.have_lamp = 1; }
+        else if (!strcmp(line, "lamp_cct")) CAL.lamp_cct = atof(v);
+        else if (!strcmp(line, "lamp_at")) snprintf(CAL.lamp_at, sizeof CAL.lamp_at, "%s", v);
+        else if (!strcmp(line, "lux_k")) { CAL.lux_k = atof(v); CAL.have_lux = CAL.lux_k > 0; }
+        else if (!strcmp(line, "lux_ref")) CAL.lux_ref = atof(v);
+        else if (!strcmp(line, "lux_at")) snprintf(CAL.lux_at, sizeof CAL.lux_at, "%s", v);
+    }
+    fclose(f);
+    fprintf(stderr, "tcs_logger: calibration for AS%d loaded:%s%s%s\n", CAL.model,
+            CAL.have_dark ? " dark" : "", CAL.have_lamp ? " lamp" : "", CAL.have_lux ? " lux" : "");
+    pthread_mutex_unlock(&CAL.mu);
+}
+
 static void as_fill(tcs_sample *s, const as_dev *d, const as_raw *r, double atime, int gain, unsigned fs)
 {
     double k = atime * gain, lux = 0;
     int sat = r->asat || r->vis >= fs;
     s->nb = d->nb;
+    pthread_mutex_lock(&CAL.mu);
+    if (CAL.want && CAL.n < CAL_N) {            /* a calibration step is collecting readings */
+        if (CAL.n == 0) { CAL.model = d->model; CAL.nb = d->nb; for (int i = 0; i < d->nb; i++) CAL.nm[i] = d->nm[i]; }
+        for (int i = 0; i < d->nb; i++) CAL.sum[i] += r->band[i] / k;
+        CAL.n++;
+    }
+    const int on = CAL.model == d->model && CAL.nb == d->nb;
     for (int i = 0; i < d->nb; i++) {
         s->band[i] = r->band[i];
-        s->bandn[i] = r->band[i] / k;
+        double v = r->band[i] / k;
+        if (on && CAL.have_dark) { v -= CAL.dark[i]; if (v < 0) v = 0; }
+        if (on && CAL.have_lamp) v *= CAL.corr[i];
+        s->bandn[i] = v;
         lux += photopic(d->nm[i]) * s->bandn[i];
         if (r->band[i] >= fs) sat = 1;
     }
+    if (on && CAL.have_lux) lux = lux * CAL.lux_k / AS_LUX_K;
+    pthread_mutex_unlock(&CAL.mu);
     s->atime_ms = atime;
     s->gain = gain;
     s->c = r->vis; s->r = r->band[d->r]; s->g = r->band[d->g]; s->b = r->band[d->b];
-    s->cn = s->c / k; s->rn = s->r / k; s->gn = s->g / k; s->bn = s->b / k;
+    s->cn = s->c / k; s->rn = s->bandn[d->r]; s->gn = s->bandn[d->g]; s->bn = s->bandn[d->b];
     s->ir = r->band[d->ir];
     s->lux = AS_LUX_K * lux;
     s->cct = 0;
@@ -555,9 +643,20 @@ static int rec_start_locked(const char *label_in, double duration, long samples,
             VERSION, S.session, d->idx, label, sensor_name(S.kind), sen_id(), sen_sim() ? " (simulated)" : "", d->started, S.rec_duration,
             S.rec_samples, S.led < 0 ? "not controlled" : S.led ? "on" : "off");
     if (d->nb) fprintf(S.rec, "# %s: c = clear (VIS), r/g/b = bands %d / %d / %d nm, ir = NIR %d nm counts;\n"
-                              "# lux is a photopic-weighted sum of the bands, uncalibrated (relative); cct not computed\n",
+                              "# lux is a photopic-weighted sum of the bands; cct not computed\n",
                        S.adev.model == 7341 ? "AS7341" : "AS7343", S.adev.nm[S.adev.r], S.adev.nm[S.adev.g],
                        S.adev.nm[S.adev.b], S.adev.nm[S.adev.ir]);
+    if (d->nb) {
+        pthread_mutex_lock(&CAL.mu);
+        int on = CAL.model == S.adev.model && CAL.nb == S.adev.nb;
+        fprintf(S.rec, "# calibration: dark=%s lamp=%s", on && CAL.have_dark ? CAL.dark_at : "none",
+                on && CAL.have_lamp ? CAL.lamp_at : "none");
+        if (on && CAL.have_lamp) fprintf(S.rec, " (%.0f K)", CAL.lamp_cct);
+        fprintf(S.rec, " lux=%s", on && CAL.have_lux ? CAL.lux_at : "none (relative units)");
+        if (on && CAL.have_lux) fprintf(S.rec, " (meter %.6g lux)", CAL.lux_ref);
+        fprintf(S.rec, "\n# raw band counts are uncalibrated; *_n bands, r_n/g_n/b_n and lux have the calibration applied\n");
+        pthread_mutex_unlock(&CAL.mu);
+    }
     fprintf(S.rec, "t_unix,t_rel_s,seq,dataset,label,atime_ms,gain,c,r,g,b,c_n,r_n,g_n,b_n,ir,lux,cct_k,saturated");
     for (int j = 0; j < d->nb; j++) fprintf(S.rec, ",%s%d", band_col(d->band_nm[j]), d->band_nm[j]);
     for (int j = 0; j < d->nb; j++) fprintf(S.rec, ",%s%d_n", band_col(d->band_nm[j]), d->band_nm[j]);
@@ -1115,6 +1214,110 @@ static void api_settings(int fd, const char *q)
 
 /* The board has no RTC battery: the page sends the browser clock. Only
  * applied when the board is off by > 2 s and nothing is being recorded. */
+/* ---- calibration API ----
+ * /api/cal                       status (JSON)
+ * /api/cal/dark                  sensor covered: average the next 10 readings as the dark offset
+ * /api/cal/lamp?cct=2850         halogen lamp of that colour temperature: per-band factors
+ * /api/cal/lux?lux=<meter>       lux meter reading at the sensor: lux scale
+ * /api/cal/clear?what=dark|lamp|lux|all
+ * The step calls wait for the readings (a few seconds) and then answer with the status. */
+static void utc_now(char *out, size_t n)
+{
+    time_t t = time(NULL); struct tm tm; gmtime_r(&t, &tm);
+    strftime(out, n, "%Y-%m-%dT%H:%M:%SZ", &tm);
+}
+
+static void cal_json_locked(sbuf *b)
+{
+    sb_printf(b, "{\"ok\":1,\"model\":%d,\"nb\":%d,\"applies\":%d,\"nm\":[", CAL.model, CAL.nb,
+              S.kind == SEN_AS && CAL.model == S.adev.model && CAL.nb == S.adev.nb);
+    for (int i = 0; i < CAL.nb; i++) sb_printf(b, "%s%d", i ? "," : "", CAL.nm[i] ? CAL.nm[i] : (i < S.adev.nb ? S.adev.nm[i] : 0));
+    sb_printf(b, "],\"dark\":");
+    if (CAL.have_dark) { sb_printf(b, "{\"at\":\"%s\",\"v\":[", CAL.dark_at); for (int i = 0; i < CAL.nb; i++) sb_printf(b, "%s%.5g", i ? "," : "", CAL.dark[i]); sb_printf(b, "]}"); }
+    else sb_printf(b, "null");
+    sb_printf(b, ",\"lamp\":");
+    if (CAL.have_lamp) { sb_printf(b, "{\"at\":\"%s\",\"cct\":%.0f,\"corr\":[", CAL.lamp_at, CAL.lamp_cct); for (int i = 0; i < CAL.nb; i++) sb_printf(b, "%s%.4f", i ? "," : "", CAL.corr[i]); sb_printf(b, "]}"); }
+    else sb_printf(b, "null");
+    sb_printf(b, ",\"lux\":");
+    if (CAL.have_lux) sb_printf(b, "{\"at\":\"%s\",\"ref\":%.6g,\"k\":%.6g}", CAL.lux_at, CAL.lux_ref, CAL.lux_k);
+    else sb_printf(b, "null");
+    sb_printf(b, "}");
+}
+
+static void api_cal(int fd, const char *path, const char *q)
+{
+    char v[32], err[160] = "";
+    const char *step = path + 8;              /* after "/api/cal" */
+    if (*step == '/') step++;
+    if (*step && S.kind != SEN_AS) { respond_err(fd, 400, "calibration needs an AS7341 or AS7343"); return; }
+    if (!strcmp(step, "clear")) {
+        const char *w = qparam(q, "what", v, sizeof v) ? v : "all";
+        pthread_mutex_lock(&CAL.mu);
+        if (!strcmp(w, "dark") || !strcmp(w, "all")) CAL.have_dark = 0;
+        if (!strcmp(w, "lamp") || !strcmp(w, "all")) CAL.have_lamp = 0;
+        if (!strcmp(w, "lux") || !strcmp(w, "all")) CAL.have_lux = 0;
+        cal_save_locked();
+        pthread_mutex_unlock(&CAL.mu);
+    } else if (!strcmp(step, "dark") || !strcmp(step, "lamp") || !strcmp(step, "lux")) {
+        double cct = qparam(q, "cct", v, sizeof v) ? atof(v) : 2850;
+        double luxref = qparam(q, "lux", v, sizeof v) ? atof(v) : 0;
+        if (!strcmp(step, "lamp") && (cct < 1500 || cct > 7000)) { respond_err(fd, 400, "cct must be 1500-7000 K"); return; }
+        if (!strcmp(step, "lux") && luxref <= 0) { respond_err(fd, 400, "give the lux meter reading: lux=<value>"); return; }
+        pthread_mutex_lock(&CAL.mu);
+        if (CAL.want) { pthread_mutex_unlock(&CAL.mu); respond_err(fd, 400, "another calibration step is running"); return; }
+        if (CAL.model != S.adev.model || CAL.nb != S.adev.nb) {   /* different chip: start afresh */
+            CAL.have_dark = CAL.have_lamp = CAL.have_lux = 0;
+        }
+        memset(CAL.sum, 0, sizeof CAL.sum); CAL.n = 0; CAL.want = 1;
+        pthread_mutex_unlock(&CAL.mu);
+        double t0 = mono_now(), wait = 3.0 + CAL_N * (as_integrations(&S.adev) * sen_atime() + 60) / 1000.0;
+        int n = 0;
+        while (mono_now() - t0 < wait) {
+            usleep(100000);
+            pthread_mutex_lock(&CAL.mu); n = CAL.n; pthread_mutex_unlock(&CAL.mu);
+            if (n >= CAL_N) break;
+        }
+        pthread_mutex_lock(&CAL.mu);
+        CAL.want = 0;
+        if (CAL.n < CAL_N) snprintf(err, sizeof err, "only %d of %d readings arrived: is the sensor working?", CAL.n, CAL_N);
+        else {
+            double m[12];
+            for (int i = 0; i < CAL.nb; i++) m[i] = CAL.sum[i] / CAL.n - (CAL.have_dark && strcmp(step, "dark") ? CAL.dark[i] : 0);
+            if (!strcmp(step, "dark")) {
+                for (int i = 0; i < CAL.nb; i++) CAL.dark[i] = m[i];
+                CAL.have_dark = 1; utc_now(CAL.dark_at, sizeof CAL.dark_at);
+            } else if (!strcmp(step, "lamp")) {
+                double c[12]; int bad = 0, ref = 0;
+                for (int i = 0; i < CAL.nb; i++) {
+                    if (m[i] <= 0) bad = 1;
+                    c[i] = m[i] > 0 ? planck(CAL.nm[i], cct) / m[i] : 0;
+                    if (abs(CAL.nm[i] - 555) < abs(CAL.nm[ref] - 555)) ref = i;
+                }
+                if (bad) snprintf(err, sizeof err, "a band read zero: move the lamp closer or raise the gain");
+                else {
+                    for (int i = 0; i < CAL.nb; i++) CAL.corr[i] = c[i] / c[ref];   /* 555 nm band keeps its scale */
+                    CAL.lamp_cct = cct; CAL.have_lamp = 1; utc_now(CAL.lamp_at, sizeof CAL.lamp_at);
+                }
+            } else {
+                double sum = 0;
+                for (int i = 0; i < CAL.nb; i++) sum += photopic(CAL.nm[i]) * (m[i] > 0 ? m[i] : 0) * (CAL.have_lamp ? CAL.corr[i] : 1);
+                if (sum <= 0) snprintf(err, sizeof err, "no light seen: point the sensor at the light");
+                else { CAL.lux_k = luxref / sum; CAL.lux_ref = luxref; CAL.have_lux = 1; utc_now(CAL.lux_at, sizeof CAL.lux_at); }
+            }
+            if (!*err) { cal_save_locked(); fprintf(stderr, "tcs_logger: calibration step %s done\n", step); }
+        }
+        pthread_mutex_unlock(&CAL.mu);
+        if (*err) { respond_err(fd, 400, err); return; }
+    } else if (*step) { respond_err(fd, 404, "unknown calibration step"); return; }
+    sbuf b = {0};
+    pthread_mutex_lock(&CAL.mu);
+    if (!CAL.nb && S.kind == SEN_AS) { CAL.nb = S.adev.nb; CAL.model = S.adev.model; for (int i = 0; i < CAL.nb; i++) CAL.nm[i] = S.adev.nm[i]; }
+    cal_json_locked(&b);
+    pthread_mutex_unlock(&CAL.mu);
+    respond_json(fd, &b);
+    free(b.p);
+}
+
 /* /api/poweroff?confirm=1 and /api/reboot?confirm=1: close any recording, flush
  * the disks, then power the board off (it can be unplugged; plugging it back in
  * boots it) or restart it. The boot script starts the logger again either way.
@@ -1281,6 +1484,7 @@ static void *http_conn(void *arg)
         api_hist(fd);
     } else if (!strcmp(path, "/api/time")) api_time(fd, q);
     else if (!strcmp(path, "/api/poweroff")) api_poweroff(fd, q, 0);
+    else if (!strncmp(path, "/api/cal", 8) && (path[8] == 0 || path[8] == '/')) api_cal(fd, path, q);
     else if (!strcmp(path, "/api/reboot")) api_poweroff(fd, q, 1);
     else if (!strncmp(path, "/files/", 7)) {
         /* /files/<session>/<file> or /files/<session>/all.csv */
@@ -1436,6 +1640,7 @@ int main(int argc, char **argv)
     S.adev.fd = -1;
     hist_reset(&S.live);
     mkdir_p(opt_logdir);
+    cal_load();
     led_init();   /* early: the LED is on (pulled up) until this runs */
 
     /* resume the newest session, or start the first one */

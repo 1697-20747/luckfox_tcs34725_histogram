@@ -151,9 +151,9 @@
         the eye's colour response (CIE 1931) and shown as hue (angle) and saturation (distance from the
         white centre). Each gets the nearest of the 12 colours of the artist's colour wheel (primary,
         secondary or tertiary; "pale" when it is a tint, "white" when almost colourless). Hollow ring: live.
-        Dots: dataset means, same colours as above. A rough guide: the
-        sensor's own channel sensitivities are not corrected for, so white light may sit a little off
-        centre; compare filters with each other, not with absolute colour.</div>
+        Dots: dataset means, same colours as above. A rough guide: unless the lamp calibration has been
+        done, the sensor's own channel sensitivities are not corrected for, so white light may sit a
+        little off centre; compare filters with each other, not with absolute colour.</div>
     </div>
     <div class="card">
       <h2>Lux, last 5 minutes (log)</h2>
@@ -220,6 +220,25 @@
         Counts are logged normalised per ms·gain either way.</div>
     </div>
 
+    <div class="card" id="calCard" hidden>
+      <h2>Calibration</h2>
+      <dl class="mono" id="calStatus"></dl>
+      <div class="row"><button id="calDark" title="Cover the sensor completely (black tape, cap or foil), then press">1 · Dark (sensor covered)</button></div>
+      <div class="row"><label>Lamp K</label><input id="calCct" type="number" value="2850" min="1500" max="7000" step="10"
+        title="Colour temperature of the halogen or clear incandescent lamp (on its box; 2850 K if unsure)">
+        <button id="calLamp" title="Point the sensor at a halogen / clear incandescent lamp at full power, room otherwise dark">2 · Lamp</button></div>
+      <div class="row"><label>Meter lux</label><input id="calLuxIn" type="number" min="0.1" step="any" placeholder="reading"
+        title="The lux meter's reading with its sensor beside this one, facing the same way, same light">
+        <button id="calLux">3 · Lux</button></div>
+      <div class="row"><button id="calClear" class="small" style="margin:0">Clear calibration</button></div>
+      <div class="hint">Optional. Each step averages the next 10 readings (a few seconds): keep everything still.
+        <b>1</b> cover the sensor. <b>2</b> a halogen or clear incandescent bulb at full power (a near
+        blackbody; enter its colour temperature) corrects the bands' relative sensitivity. <b>3</b> a lux meter
+        beside the sensor under the same lamp turns "rel." into lux. Use the same gain and integration
+        afterwards. Raw counts in the CSVs are kept as measured; each CSV notes the calibration it used.
+        Method and expected accuracy: README, "Calibration".</div>
+    </div>
+
     <div class="card">
       <h2>Sessions on the board</h2>
       <div id="sessList" class="mono"><span style="color:var(--dim)">–</span></div>
@@ -257,6 +276,44 @@
       return r;
     } catch (e) { return null; }
   }
+
+  // ---- calibration ----
+  let calLux = false;
+  function showCal(c) {
+    if (!c || !c.ok) return;
+    calLux = !!(c.applies && c.lux);
+    if (sensorShown) $('luxName').textContent = AS_RGB[sensorShown] && !calLux ? 'Light (rel.)' : 'Lux';
+    const when = (x) => x ? x.at.replace('T', ' ').replace(/:\d\dZ$/, ' UTC') : 'not done';
+    $('calStatus').innerHTML =
+      '<dt>Dark</dt><dd>' + esc(when(c.dark)) + '</dd>' +
+      '<dt>Lamp</dt><dd>' + (c.lamp ? esc(when(c.lamp)) + ' · ' + c.lamp.cct + ' K' : 'not done') + '</dd>' +
+      '<dt>Lux</dt><dd>' + (c.lux ? esc(when(c.lux)) + ' · meter ' + c.lux.ref : 'not done (units relative)') + '</dd>' +
+      (c.applies || !(c.dark || c.lamp || c.lux) ? '' : '<dt>Note</dt><dd>saved for AS' + c.model + ', not this chip</dd>');
+  }
+  const loadCal = () => api('/api/cal').then(showCal);
+  async function calStep(btn, url) {
+    const b = $(btn), was = b.textContent;
+    b.disabled = true; b.textContent = 'Measuring…';
+    const r = await api(url);
+    b.disabled = false; b.textContent = was;
+    if (r && r.ok) { showCal(r); pollHist(); }
+  }
+  $('calDark').onclick = () => {
+    if (confirm('Cover the sensor completely (black tape, a cap or foil), then press OK. Keep it covered for a few seconds.'))
+      calStep('calDark', '/api/cal/dark');
+  };
+  $('calLamp').onclick = () => {
+    const k = Number($('calCct').value);
+    if (!(k >= 1500 && k <= 7000)) { alert('Enter the lamp colour temperature in kelvin (1500 to 7000).'); return; }
+    if (confirm('Halogen / clear incandescent lamp at full power, warmed up, room otherwise dark, sensor facing it and not saturated. Lamp ' + k + ' K. Measure now?'))
+      calStep('calLamp', '/api/cal/lamp?cct=' + k);
+  };
+  $('calLux').onclick = () => {
+    const l = Number($('calLuxIn').value);
+    if (!(l > 0)) { alert('Enter the lux meter reading first.'); return; }
+    calStep('calLux', '/api/cal/lux?lux=' + l);
+  };
+  $('calClear').onclick = () => { if (confirm('Clear the whole calibration?')) api('/api/cal/clear?what=all').then(showCal); };
 
   // ---- controls ----
   let recWasActive = false;
@@ -344,7 +401,8 @@
     if (AS_RGB[s.sensor] && !s.bands_nm) return;   // wait for the first reading (band list)
     sensorShown = s.sensor;
     const as = !!AS_RGB[s.sensor], nm = s.bands_nm || [], chip = s.sensor.toUpperCase();
-    $('luxName').textContent = as ? 'Light (rel.)' : 'Lux';
+    $('luxName').textContent = as && !calLux ? 'Light (rel.)' : 'Lux';
+    $('calCard').hidden = !as;
     $('rawName').textContent = as ? 'VIS / ' + AS_RGB[s.sensor] : 'C / R / G / B';
     $('irName').textContent = as ? 'NIR ' + nm[nm.length - 1] + ' nm' : 'IR estimate';
     $('specTitle').textContent = as ? 'Spectrum (' + chip + ', ' + nm.length + ' bands)' : 'Colour curve (estimate)';
@@ -422,7 +480,7 @@
         ctx.lineTo(pad + nb * bw, yv(0)); ctx.stroke(); ctx.lineWidth = 1;
       }
     });
-    ctx.fillStyle = css('--dim'); ctx.fillText(AS_RGB[sensorShown] ? 'rel.' : 'lux', w - 26, h - 4);
+    ctx.fillStyle = css('--dim'); ctx.fillText(AS_RGB[sensorShown] && !calLux ? 'rel.' : 'lux', w - 26, h - 4);
     setHTML($('legend'), all.map((s) => '<span class="chip' + (hidden.has(s.key) ? ' off' : '') + '" data-ds="' + s.key + '" title="' + esc(s.name) + '">' +
       '<i style="background:' + s.col + '"></i>' + esc(s.name) + ' · n=' + s.hist.n +
       (s.hist.under + s.hist.over ? ' <span class="warntext">(' + (s.hist.under + s.hist.over) + ' off-scale)</span>' : '') + '</span>').join(''));
@@ -621,7 +679,7 @@
     if (!s) { wasOffline = true; setPill('bad', 'Board offline'); return; }
     if (wasOffline) {   // back after a Mac sleep, a cable pull or a board restart
       wasOffline = false;
-      sendTime(); pollHist(); loadSessions();
+      sendTime(); pollHist(); loadSessions(); loadCal();
     }
     const r = s.rec;
     if (!s.ok) setPill('bad', 'Sensor: ' + s.error);
@@ -757,6 +815,7 @@
   // The board has no clock battery: give it this browser's time on load
   // (it only changes its clock if it is more than 2 s off, and not while recording).
   sendTime();
+  loadCal();
 
   window.addEventListener('resize', () => { drawStrip(); if (lastH) { drawHist(lastH); drawSpec(lastH); drawWheel(lastH); } });
   $('specNorm').onchange = () => drawSpec(lastH);
