@@ -5,8 +5,11 @@
 - A Mac had been asking the board for an address for 9 hours with no answer: the board was most likely
   halted by Shut down and left plugged in. On this board a halt keeps the USB device alive, so the Mac
   kept seeing a network adapter that never answered. Fixes:
-  - **Shut down** now stops the USB watcher and unplugs the USB gadget before halting, so the laptop sees
-    the board go away; only a replug starts it again (as before).
+  - **Shut down** now stops the USB watcher, unplugs the USB gadget, then runs `halt` (not `poweroff`):
+    the board can't cut its own power and `poweroff` resets the chip, so it restarted by itself ~15 s
+    later. Tested: the Mac sees the board go 4 s after Shut down, and it stays off (watched 60 s) until
+    replugged. That also makes the 9-hour outage more likely a hang during boot than a halted board; a
+    hardware watchdog (kernel change + reflash) would cover that, not done.
   - usb0 also gets the **link-local 169.254.70.70/16**, so a laptop that gave up on DHCP still reaches the
     board; `luckfox-mdns` answers `luckfox.local` with the address on the asker's subnet.
     `tools/board.sh` tries 169.254.70.70 before ADB.
@@ -15,8 +18,8 @@
   - `tools/build.sh` also builds `luckfox-mdns`; `tools/deploy.sh` installs the two start-up scripts and
     the responder on a board running this image (no reflash needed).
 - Calibration deployed to the board. Tested on the board: deploy, reboot (back in 21 s, Mac got
-  172.32.0.1 by itself, both addresses at boot), mDNS answer. Not tested: Shut down's USB unplug and the
-  169.254 path from a Mac without 172.32.0.1.
+  172.32.0.1 by itself, both addresses at boot), mDNS answer. Not tested: the 169.254 path from a Mac
+  without 172.32.0.1.
 
 ## 2026-11-28 — Calibration
 

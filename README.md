@@ -274,9 +274,10 @@ The web page uses the same layout and style as the YOLO project's page:
   [Calibration](#calibration)) the sensor's own channel sensitivities aren't corrected for, so use it to
   compare filters, not as an absolute colour measurement.
 - **⏻ Shut down** (top right): asks first, saves any recording, disconnects the USB link (the laptop
-  sees the board go away), then halts the board. On this board a halt doesn't cut the power: USB keeps
-  it powered, and only unplugging and replugging starts it again. Unplug it once its LEDs settle
-  (about 10 s). Plugging it back in boots it and the logger starts by itself
+  sees the board go away within a few seconds), then halts the board. It stays off until it is unplugged
+  and plugged back in. (It halts rather than powers off: the board can't switch its own power off, and
+  `poweroff` resets the chip, so the board would restart by itself about 15 s later.) Unplugging is safe
+  any time after pressing it. Plugging it back in boots it and the logger starts by itself
   (installed as a boot service by `deploy.sh`); the page reconnects on its own.
 - **↻ Restart** (green, next to the red ⏻ Shut down): asks first, saves any recording, restarts the
   board. The logger starts again and the page reconnects by itself in about 30 s.

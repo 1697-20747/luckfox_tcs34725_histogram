@@ -1330,8 +1330,8 @@ static void *poweroff_thread(void *arg)
     if (opt_sim) { fprintf(stderr, "tcs_logger: (sim) would %s now\n", reboot ? "reboot" : "power off"); return NULL; }
     fprintf(stderr, "tcs_logger: %s (from web page)\n", reboot ? "rebooting" : "powering off");
     if (!reboot) {
-        /* On this board "poweroff" only halts the CPU: USB power keeps the USB
-         * device alive, so the laptop would go on seeing a network adapter that
+        /* A halted board stays powered by USB, and its USB device would stay
+         * attached, so the laptop would go on seeing a network adapter that
          * never answers. Stop the USB watcher (S99usb0config), then unplug the
          * USB gadget, so the laptop sees the board go away. */
         FILE *f = fopen("/tmp/.tcs_poweroff", "w");
@@ -1341,8 +1341,11 @@ static void *poweroff_thread(void *arg)
             fprintf(stderr, "tcs_logger: could not unplug the USB gadget\n");
         sleep(1);
     }
-    if (system(reboot ? "reboot" : "poweroff") != 0 && system(reboot ? "/sbin/reboot -f" : "/sbin/poweroff -f") != 0)
-        fprintf(stderr, "tcs_logger: %s failed\n", reboot ? "reboot" : "poweroff");
+    /* "halt", not "poweroff": this board can't switch its own power off, and its
+     * power-off resets the chip (it restarts about 15 s later). A halt stops it
+     * and it stays off, USB already unplugged, until it is replugged. */
+    if (system(reboot ? "reboot" : "halt") != 0 && system(reboot ? "/sbin/reboot -f" : "/sbin/halt -f") != 0)
+        fprintf(stderr, "tcs_logger: %s failed\n", reboot ? "reboot" : "halt");
     return NULL;
 }
 
