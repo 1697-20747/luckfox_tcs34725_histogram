@@ -206,6 +206,15 @@
 
     <div class="card">
       <h2>Sensor</h2>
+      <div class="row"><label>Light level</label>
+        <select id="lightLevel" title="Sets gain and integration for the light you are measuring">
+          <option value="auto">Auto (adjusts itself)</option>
+          <option value="bright">Bright (lamp, daylight)</option>
+          <option value="indoor">Indoor (room light)</option>
+          <option value="low">Low light</option>
+          <option value="very-low">Very low light (slow)</option>
+          <option value="custom">Custom (set below)</option>
+        </select></div>
       <div class="row"><label>Gain</label>
         <select id="gain"><option>1</option><option>4</option><option>16</option><option>60</option></select></div>
       <div class="row"><label>Integration</label>
@@ -214,10 +223,12 @@
           <option value="100.8">101 ms</option><option value="153.6">154 ms</option><option value="300">300 ms</option>
           <option value="614.4">614 ms</option>
         </select></div>
-      <div class="row"><label>Auto-gain</label><input type="checkbox" id="autogain"></div>
       <div class="row" id="ledRow" hidden><label>Breakout LED</label><input type="checkbox" id="led"></div>
-      <div class="hint">For comparing filters keep gain and integration fixed if the light allows.
-        Counts are logged normalised per ms·gain either way.</div>
+      <div class="hint"><b>Light level</b> picks gain and integration together. <b>Auto</b> raises the gain,
+        then the integration time, until the brightest band is 15–85% of full scale (it holds still while a
+        snapshot records); good for a look around. For comparing filters pick a fixed level (or Custom) so
+        every snapshot uses the same settings: changing gain adds about ±5%. Each CSV records the gain and
+        integration of every reading, and the light level; counts are also logged per ms·gain.</div>
     </div>
 
     <div class="card" id="calCard" hidden>
@@ -331,9 +342,18 @@
     hidden.clear(); refIdx = null;
     poll(); pollHist(); loadSessions();
   };
-  $('gain').onchange = () => api('/api/settings?gain=' + $('gain').value);
-  $('atime').onchange = () => api('/api/settings?atime_ms=' + $('atime').value);
-  $('autogain').onchange = () => api('/api/settings?autogain=' + ($('autogain').checked ? 1 : 0));
+  // Light level presets: [gain, integration ms]; the nearest gain the chip has is used
+  const LEVELS = { bright: [1, 50.4], indoor: [16, 100.8], low: [256, 300], 'very-low': [512, 614.4] };
+  let gainsAvail = [1, 4, 16, 64, 256, 512];
+  const nearestGain = (g) => gainsAvail.reduce((a, b) => (Math.abs(Math.log(b / g)) < Math.abs(Math.log(a / g)) ? b : a));
+  $('lightLevel').onchange = () => {
+    const m = $('lightLevel').value;
+    if (m === 'auto') api('/api/settings?autogain=1&mode=auto');
+    else if (m === 'custom') api('/api/settings?autogain=0&mode=custom');
+    else api('/api/settings?autogain=0&mode=' + m + '&gain=' + nearestGain(LEVELS[m][0]) + '&atime_ms=' + LEVELS[m][1]);
+  };
+  $('gain').onchange = () => { $('lightLevel').value = 'custom'; api('/api/settings?autogain=0&mode=custom&gain=' + $('gain').value); };
+  $('atime').onchange = () => { $('lightLevel').value = 'custom'; api('/api/settings?autogain=0&mode=custom&atime_ms=' + $('atime').value); };
   $('led').onchange = () => api('/api/settings?led=' + ($('led').checked ? 1 : 0));
   $('histReset').onclick = async () => { const H = await api('/api/hist/reset'); if (H) { lastH = H; drawHist(H); } };
   // pointerdown, not click: the legend and table are redrawn every second
@@ -412,6 +432,7 @@
     if (s.gains) {
       const cur = $('gain').value;
       setHTML($('gain'), s.gains.map((g) => '<option>' + g + '</option>').join(''));
+      gainsAvail = s.gains;
       $('gain').value = s.gains.includes(+cur) ? cur : String(s.gain_req);
     }
     settingsShown = false;
@@ -693,9 +714,15 @@
 
     if (!settingsShown && s.ok) {
       $('gain').value = String(s.gain_req); $('atime').value = String(s.atime_req);
-      $('autogain').checked = !!s.autogain; settingsShown = true;
+      settingsShown = true;
     }
-    if (s.autogain) $('gain').value = String(s.gain_req);
+    if (document.activeElement !== $('lightLevel'))
+      $('lightLevel').value = s.autogain ? 'auto' : (LEVELS[s.light_mode] || s.light_mode === 'custom' ? s.light_mode : 'custom');
+    if (document.activeElement !== $('gain') && document.activeElement !== $('atime')) {   // follow Auto and presets
+      $('gain').value = String(s.gain_req);
+      const o = [...$('atime').options].reduce((a, b) => (Math.abs(b.value - s.atime_req) < Math.abs(a.value - s.atime_req) ? b : a));
+      $('atime').value = o.value;
+    }
     $('ledRow').hidden = !(s.led >= 0);
     if (s.led >= 0 && document.activeElement !== $('led')) $('led').checked = !!s.led;
 
@@ -708,8 +735,11 @@
       $('raw').textContent = [s.c, s.r, s.g, s.b].join(' / ');
       $('norm').textContent = [s.c_n, s.r_n, s.g_n, s.b_n].map((v) => fmt(v, 2)).join(' / ');
       $('ir').textContent = fmt(s.ir, 0);
-      $('range').innerHTML = s.saturated ? '<span class="badtext">SATURATED</span>'
-        : Math.round(100 * s.c / Math.max(s.sat_level, 1)) + '% of full · ' + s.atime_ms + ' ms ' + s.gain + 'x';
+      const peak = Math.max(s.c, ...(s.bands || []));
+      const pct = 100 * peak / Math.max(s.sat_level, 1);
+      $('range').innerHTML = s.saturated ? '<span class="badtext">SATURATED: choose a brighter light level</span>'
+        : (pct < 2 ? '<span class="warntext">' + (pct < 1 ? pct.toFixed(1) : Math.round(pct)) + '% of full: too dark to measure well, choose Low light or Auto</span> · '
+          : Math.round(pct) + '% of full · ') + s.atime_ms + ' ms ' + s.gain + 'x';
       liveRGB = { r: s.r_n, g: s.g_n, b: s.b_n, bands: s.bands_n, nm: s.bands_nm };   // new object: fit recomputed
       if (s.bands_nm) bandsNm = s.bands_nm;
       drawBars(s); drawStrip(); drawWheel(lastH);

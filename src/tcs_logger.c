@@ -89,6 +89,9 @@ typedef struct {
     int band_nm[AS_NB];
     double band_sum[AS_NB];
     long sat;
+    int gain, gain_mixed;            /* gain of its readings (mixed: changed mid-snapshot) */
+    double atime_ms;
+    char mode[24];                   /* light level chosen on the page: auto, low, custom... */
 } dataset;
 
 static struct {
@@ -104,6 +107,7 @@ static struct {
     int gain_req;
     int autogain;
     int reconfig;
+    char light_mode[24];   /* the page's light level (auto, bright, indoor, low, very-low, custom) */
 
     tcs_sample last;
     double last_t;      /* unix time of the last sample */
@@ -145,12 +149,12 @@ static double real_now(void)
 /* ---- sensor layer: TCS34725 or AS7343 ------------------------------------ */
 static const char *sensor_name(int k) { return k == SEN_AS ? as_model_name(&S.adev) : k == SEN_TCS ? "tcs34725" : "none"; }
 static const char *band_col(int nm) { return nm >= 800 ? "nir" : "f"; }   /* CSV column prefix */
-static const int tcs_gains[] = {1, 4, 16, 60}, as_gains[] = {1, 4, 16, 64, 256};
+static const int tcs_gains[] = {1, 4, 16, 60}, as_gains[] = {1, 4, 16, 64, 256, 512};
 static int gain_ok(int k, int g) { return k == SEN_AS ? as_gain_valid(g) : tcs_gain_index(g) >= 0; }
 static int gain_fit(int k, int g)   /* nearest gain the chip has */
 {
     const int *gs = k == SEN_AS ? as_gains : tcs_gains;
-    int n = k == SEN_AS ? 5 : 4, best = gs[0];
+    int n = k == SEN_AS ? 6 : 4, best = gs[0];
     for (int i = 0; i < n; i++)
         if (fabs(log((double)gs[i] / g)) < fabs(log((double)best / g))) best = gs[i];
     return best;
@@ -426,7 +430,7 @@ static void index_write_locked(void)
     int nb = ref ? ref->nb : 0;
     fprintf(f, "dataset\tfile\tlabel\tstarted_utc\tsamples\tsaturated\tc_n\tr_n\tg_n\tb_n\tlux");
     for (int j = 0; j < nb; j++) fprintf(f, "\t%s%d_n", band_col(ref->band_nm[j]), ref->band_nm[j]);
-    fprintf(f, "\n");
+    fprintf(f, "\tgain\tatime_ms\tlight_level\n");
     for (int i = 0; i < S.nds; i++) {
         dataset *d = &S.ds[i];
         double n = d->h.n ? (double)d->h.n : 1;
@@ -437,7 +441,8 @@ static void index_write_locked(void)
             for (int q = 0; q < d->nb; q++) if (d->band_nm[q] == ref->band_nm[j]) v = d->band_sum[q] / n;
             fprintf(f, "\t%.6g", v);
         }
-        fprintf(f, "\n");
+        if (d->gain_mixed) fprintf(f, "\tmixed\tmixed\t%s\n", d->mode[0] ? d->mode : "-");
+        else fprintf(f, "\t%d\t%.1f\t%s\n", d->gain, d->atime_ms, d->mode[0] ? d->mode : "-");
     }
     fflush(f);
     fsync(fileno(f));
@@ -479,13 +484,14 @@ static void session_load_locked(const char *name)
         line[strcspn(line, "\r\n")] = 0;
         int col = 0;
         for (char *t = strtok(line, "\t"); t; t = strtok(NULL, "\t"), col++)
-            if (col >= 11 && hnb < AS_NB) hnm[hnb++] = atoi(t + strcspn(t, "0123456789"));
+            if (col >= 11 && hnb < AS_NB && strlen(t) > 2 && !strcmp(t + strlen(t) - 2, "_n"))
+                hnm[hnb++] = atoi(t + strcspn(t, "0123456789"));
     }
     while (S.nds < MAX_DATASETS && fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
-        char *fld[11 + AS_NB] = {0};
+        char *fld[14 + AS_NB] = {0};
         int k = 0;
-        for (char *s = line; k < 11 + AS_NB; k++) {
+        for (char *s = line; k < 14 + AS_NB; k++) {
             fld[k] = s;
             char *t = strchr(s, '\t');
             if (!t) { k++; break; }
@@ -514,6 +520,11 @@ static void session_load_locked(const char *name)
         if (has_bands) {
             d->nb = hnb;
             for (int j = 0; j < hnb; j++) { d->band_nm[j] = hnm[j]; d->band_sum[j] = atof(fld[11 + j]) * n; }
+        }
+        if (k >= 14 + hnb) {                       /* gain, atime_ms, light_level (newer files) */
+            if (!strcmp(fld[11 + hnb], "mixed")) d->gain_mixed = 1;
+            else { d->gain = atoi(fld[11 + hnb]); d->atime_ms = atof(fld[12 + hnb]); }
+            snprintf(d->mode, sizeof d->mode, "%s", fld[13 + hnb]);
         }
         S.nds++;
     }
@@ -638,10 +649,14 @@ static int rec_start_locked(const char *label_in, double duration, long samples,
 
     d->nb = S.kind == SEN_AS ? S.adev.nb : 0;
     for (int j = 0; j < d->nb; j++) d->band_nm[j] = S.adev.nm[j];
+    snprintf(d->mode, sizeof d->mode, "%s", S.light_mode[0] ? S.light_mode : S.autogain ? "auto" : "manual");
     fprintf(S.rec, "# tcs_logger %s\n# session=%s\n# dataset=%d\n# label=%s\n# sensor=%s\n# sensor_id=0x%02X%s\n"
                    "# started_utc=%s\n# duration_s=%g\n# snapshot_samples=%ld\n# led=%s\n# c_n..b_n are counts/(ms*gain); lux/cct by ams DN40 (open air)\n",
             VERSION, S.session, d->idx, label, sensor_name(S.kind), sen_id(), sen_sim() ? " (simulated)" : "", d->started, S.rec_duration,
             S.rec_samples, S.led < 0 ? "not controlled" : S.led ? "on" : "off");
+    fprintf(S.rec, "# light_level=%s gain=%dx atime_ms=%.1f auto_gain=%s (the gain and atime_ms columns give each reading's)\n",
+            d->mode, S.last.gain ? S.last.gain : S.gain_req, S.last.atime_ms > 0 ? S.last.atime_ms : S.atime_req,
+            S.autogain ? "on, held during the snapshot" : "off");
     if (d->nb) fprintf(S.rec, "# %s: c = clear (VIS), r/g/b = bands %d / %d / %d nm, ir = NIR %d nm counts;\n"
                               "# lux is a photopic-weighted sum of the bands; cct not computed\n",
                        S.adev.model == 7341 ? "AS7341" : "AS7343", S.adev.nm[S.adev.r], S.adev.nm[S.adev.g],
@@ -685,6 +700,8 @@ static void take_sample(tcs_sample *s, double t)
         hist_add(&d->h, s->lux);
         d->cn_sum += s->cn; d->rn_sum += s->rn; d->gn_sum += s->gn; d->bn_sum += s->bn; d->lux_sum += s->lux;
         d->sat += s->saturated;
+        if (!d->gain) { d->gain = s->gain; d->atime_ms = s->atime_ms; }
+        else if (d->gain != s->gain || fabs(d->atime_ms - s->atime_ms) > 0.05) d->gain_mixed = 1;
         for (int j = 0; j < d->nb && j < s->nb; j++) d->band_sum[j] += s->bandn[j];
         fprintf(S.rec, "%.3f,%.3f,%ld,%d,", t, trel, S.seq, d->idx);
         csv_field(S.rec, d->label);
@@ -703,19 +720,33 @@ static void take_sample(tcs_sample *s, double t)
             rec_stop_locked();
     }
 
-    /* auto-gain: keep the brightest channel (TCS34725: clear) between
-     * ~15% and 85% of full scale */
-    if (S.autogain && !S.reconfig) {
+    /* auto-gain ("Auto" light level): keep the brightest channel (TCS34725:
+     * clear) between ~15% and 85% of full scale. In dim light the gain goes up
+     * first (fast), then the integration time (slower readings); in bright
+     * light the integration comes back to 100 ms first, then the gain drops.
+     * Held while a snapshot records, so a snapshot is one setting throughout. */
+    if (S.autogain && !S.reconfig && !S.rec) {
+        static const double at[] = {2.4, 24, 50.4, 100.8, 153.6, 300, 614.4};
+        const int nat = 7, a_norm = 3;
         const int *g = S.kind == SEN_AS ? as_gains : tcs_gains;
-        int ng = S.kind == SEN_AS ? 5 : 4, gi = 0;
+        int ng = S.kind == SEN_AS ? 6 : 4, gi = 0, ai = 0;
         while (gi < ng - 1 && g[gi] != s->gain) gi++;
+        for (int i = 1; i < nat; i++) if (fabs(at[i] - S.atime_req) < fabs(at[ai] - S.atime_req)) ai = i;
         unsigned sat = sen_full_scale();
         double peak = s->c;
         for (int j = 0; j < s->nb; j++) if (s->band[j] > peak) peak = s->band[j];
-        if (peak > 0.85 * sat && gi > 0) {
-            S.gain_req = g[gi - 1]; S.reconfig = 1;
-        } else if (gi < ng - 1 && peak * g[gi + 1] / g[gi] < 0.6 * sat) {
+        if (peak > 0.85 * sat) {                                   /* too bright */
+            if (ai > a_norm) { S.atime_req = at[ai - 1]; S.reconfig = 1; }
+            else if (gi > 0) { S.gain_req = g[gi - 1]; S.reconfig = 1; }
+            else if (ai > 0) { S.atime_req = at[ai - 1]; S.reconfig = 1; }
+        } else if (gi < ng - 1 && peak * g[gi + 1] / g[gi] < 0.6 * sat) {   /* dim: more gain */
             S.gain_req = g[gi + 1]; S.reconfig = 1;
+        } else if (gi == ng - 1 && ai < nat - 1) {                 /* gain at max: longer integration */
+            double r = at[ai + 1] / at[ai];
+            double sat_next = sat * r > 65535 ? 65535 : sat * r;
+            if (peak * r < 0.6 * sat_next) { S.atime_req = at[ai + 1]; S.reconfig = 1; }
+        } else if (ai < a_norm && peak * at[ai + 1] / at[ai] < 0.6 * sat) {  /* short integration: back up */
+            S.atime_req = at[ai + 1]; S.reconfig = 1;
         }
     }
     pthread_mutex_unlock(&S.mu);
@@ -1009,8 +1040,10 @@ static void api_live(int fd)
     pthread_mutex_lock(&S.mu);
     const tcs_sample *s = &S.last;
     sb_printf(&b, "{\"ok\":%d,\"sim\":%d,\"sensor\":\"%s\",\"sensor_id\":\"0x%02X\",\"gains\":[%s],\"error\":",
-              S.sensor_ok, opt_sim, sensor_name(S.kind), sen_id(), S.kind == SEN_AS ? "1,4,16,64,256" : "1,4,16,60");
+              S.sensor_ok, opt_sim, sensor_name(S.kind), sen_id(), S.kind == SEN_AS ? "1,4,16,64,256,512" : "1,4,16,60");
     sb_json(&b, S.err);
+    sb_printf(&b, ",\"light_mode\":");
+    sb_json(&b, S.light_mode);
     sb_printf(&b, ",\"seq\":%ld,\"t\":%.3f,"
                   "\"atime_ms\":%.1f,\"gain\":%d,\"atime_req\":%.1f,\"gain_req\":%d,\"autogain\":%d,"
                   "\"c\":%u,\"r\":%u,\"g\":%u,\"b\":%u,\"c_n\":%.5f,\"r_n\":%.5f,\"g_n\":%.5f,\"b_n\":%.5f,"
@@ -1064,6 +1097,8 @@ static void api_hist(int fd)
         sb_json(&b, d->label);
         sb_printf(&b, ",\"file\":");
         sb_json(&b, d->file);
+        sb_printf(&b, ",\"gain\":%d,\"atime_ms\":%.1f,\"gain_mixed\":%d,\"light_level\":", d->gain, d->atime_ms, d->gain_mixed);
+        sb_json(&b, d->mode);
         sb_printf(&b, ",\"started\":\"%s\",\"recording\":%d,\"saturated\":%ld,"
                       "\"mean\":{\"c\":%.5f,\"r\":%.5f,\"g\":%.5f,\"b\":%.5f,\"lux\":%.3f",
                   d->started, S.rec && S.rec_ds == i, d->sat,
@@ -1191,7 +1226,7 @@ static void api_settings(int fd, const char *q)
         int g = atoi(v);
         if (!gain_ok(S.kind, g)) {
             pthread_mutex_unlock(&S.mu);
-            respond_err(fd, 400, S.kind == SEN_AS ? "gain must be 1, 4, 16, 64 or 256" : "gain must be 1, 4, 16 or 60");
+            respond_err(fd, 400, S.kind == SEN_AS ? "gain must be 1, 4, 16, 64, 256 or 512" : "gain must be 1, 4, 16 or 60");
             return;
         }
         S.gain_req = g;
@@ -1204,6 +1239,12 @@ static void api_settings(int fd, const char *q)
         S.reconfig = 1;
     }
     if (qparam(q, "autogain", v, sizeof v)) S.autogain = atoi(v) != 0;
+    if (qparam(q, "mode", v, sizeof v)) {          /* the page's light level name, for the CSVs */
+        int j = 0;
+        for (const char *c = v; *c && j < (int)sizeof S.light_mode - 1; c++)
+            if (isalnum((unsigned char)*c) || *c == '-') S.light_mode[j++] = (char)tolower((unsigned char)*c);
+        S.light_mode[j] = 0;
+    }
     if (qparam(q, "led", v, sizeof v)) {
         if (S.led < 0) { pthread_mutex_unlock(&S.mu); respond_err(fd, 400, "no LED GPIO set (--led-gpio)"); return; }
         if (led_set_locked(atoi(v) != 0) < 0) { pthread_mutex_unlock(&S.mu); respond_err(fd, 500, "cannot set the LED GPIO"); return; }

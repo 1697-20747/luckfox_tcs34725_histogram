@@ -51,7 +51,7 @@ int as_integrations(const as_dev *d) { return d->model == 7341 ? 2 : 3; }
 
 int as_gain_valid(int gain)
 {
-    return gain == 1 || gain == 4 || gain == 16 || gain == 64 || gain == 256;
+    return gain == 1 || gain == 4 || gain == 16 || gain == 64 || gain == 256 || gain == 512;
 }
 
 static int again_of(int gain)   /* AGAIN code: 1x = 1, 2x = 2, 4x = 3, ... */

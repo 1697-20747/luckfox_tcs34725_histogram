@@ -290,7 +290,21 @@ The web page uses the same layout and style as the YOLO project's page:
 - **Live:** lux, CCT, C/R/G/B bars, raw and normalised counts, and how much of the sensor's range is in
   use (it shows **SATURATED** in red if it overflows).
 - **Lux, last 5 minutes:** a log-scale strip chart.
-- **Sensor:** gain (1/4/16/60×), integration time (2.4–614 ms), auto-gain.
+- **Sensor:** a **Light level** menu sets gain and integration together:
+
+  | Light level | Gain | Integration | For |
+  |---|---|---|---|
+  | Auto | 1–512× | 24–614 ms | a look around: raises the gain, then the integration, until the brightest band is 15–85% of full scale; holds still while a snapshot records |
+  | Bright | 1× | 50 ms | a lamp close up, daylight |
+  | Indoor | 16× | 100 ms | room lighting |
+  | Low light | 256× | 300 ms | a dim room, a screen |
+  | Very low light | 512× | 614 ms | very dim light; about one reading a second |
+  | Custom | any | any | set gain (1–512×; TCS34725 1/4/16/60×) and integration (2.4–614 ms) yourself |
+
+  "Range" in the Live card warns when the light is too dark to measure well (under 2% of full scale:
+  a count or two of noise is then a large share) or saturated. Every reading's gain and integration are in
+  the CSV, each file's header names the light level, and `datasets.tsv` has `gain`, `atime_ms` and
+  `light_level` per snapshot (`mixed` if the setting changed during it).
 - **Sessions on the board:** every session with its datasets. Click a dataset to download its CSV, or
   "whole session" to get every dataset of that session as one CSV.
 
@@ -301,7 +315,7 @@ with its datasets and histograms reloaded.
 
 1. **+ New session** for the day's test.
 2. With no filter (or your reference filter) in place, choose a gain and integration time that put
-   "Range" at roughly 20–70% and never saturated. Leave auto-gain **off**, so every dataset uses the
+   "Range" at roughly 20–70% and never saturated. Use a fixed light level (not Auto), so every dataset uses the
    same settings.
 3. Label `no filter`, **● Record snapshot**. Don't touch anything until it stops (a few seconds).
 4. Fit the next filter, type its label (e.g. `glasses lens, not blue filter`), **● Record snapshot**.
@@ -331,7 +345,7 @@ which calibration it used. Raw counts in the CSVs always stay as measured; the `
 A phone's light sensor is not good enough for the lux step (often 20–30% off); LED bulbs are no use for
 the lamp step (their spectrum isn't a blackbody and varies by make).
 
-**Steps** (fix the gain and integration you will use, auto-gain **off**)
+**Steps** (fix the gain and integration you will use: a fixed light level, not Auto)
 
 1. **Dark.** Cover the sensor completely and press **1 · Dark**. This measures the small per-band
    offset the chip reads in no light and subtracts it from then on. It matters only in dim light.
@@ -359,7 +373,7 @@ here. The rest are estimates from how the method works, not measurements.
 | Sensitivity of each band, chip to chip | ±25% (some bands −25%/+35%) | corrected by the lamp step | datasheet min/typ/max responsivity per channel |
 | Shape of the spectrum (one band against another) | up to ~30% between bands | ~±4–6% (480–680 nm), ~±8–11% (415–445 nm), ~±12% (910 nm), relative to 555 nm | limited by how well the lamp's temperature is known: ±100 K tilts the Planck curve by those amounts (calculated). Quartz/UV-blocking envelopes may cut a few % more off the 415 nm band |
 | Lux | relative units only | about ±5% under the halogen lamp; about ±10% under LEDs and daylight (estimate) | the meter's own accuracy, plus the error of building V(λ) from 8–12 bands and the meter's own spectral mismatch away from tungsten light |
-| Changing gain | ±5% per setting (±10–20% at 1024×/2048×) | not corrected | datasheet gain-ratio tolerances: keep one gain for a whole comparison, auto-gain off |
+| Changing gain | ±5% per setting (±10–20% at 1024×/2048×) | not corrected | datasheet gain-ratio tolerances: keep one gain for a whole comparison: a fixed light level, not Auto |
 | Noise and dark offset | 0.05% of full scale noise (100 ms); 0–5 dark counts | dark removed | datasheet. Keep "Range" above ~10%: at 1% of full scale a few counts are already several % |
 | Filter transmission (filter / no filter, same set-up) | ±1–3% (estimate) | ±1–3% (estimate) | the chip's sensitivity cancels in the ratio, so calibration hardly matters; what's left is lamp drift and putting the filter back the same way. Record the reference again at the end to check |
 
@@ -392,7 +406,7 @@ can replace it later with nothing to change: the logger picks the chip by its ID
 | Channels | clear, red, green, blue | 12 bands 405–855 nm (F1 405, F2 425, FZ 450, F3 475, F4 515, F5 550, FY 555, FXL 600, F6 640, F7 690, F8 745, NIR 855) + clear + flicker | 9 bands 415–910 nm (F1 415, F2 445, F3 480, F4 515, F5 555, F6 590, F7 630, F8 680, NIR 910) + clear + flicker |
 | Page curve | colour curve fitted through 3 points | measured 12-band spectrum, 400–880 nm | measured 9-band spectrum, 400–935 nm |
 | Lux | ams DN40 formula | photopic-weighted sum of the bands, **uncalibrated (relative)**, shown as "Light (rel.)" | same as AS7343 |
-| Gain | 1, 4, 16, 60 | 1, 4, 16, 64, 256 | 1, 4, 16, 64, 256 |
+| Gain | 1, 4, 16, 60 | 1, 4, 16, 64, 256, 512 | 1, 4, 16, 64, 256, 512 |
 | One reading | one integration | three integrations (the chip reads 6 channels at a time) | two integrations (F1–F4, then F5–F8) |
 | LED | breakout LED pin → header pin 7 (`--led-gpio 40`) | the chip's own LED driver, over I2C; pin 7 not used | same as AS7343 |
 
@@ -518,7 +532,7 @@ be tested end to end. For the AS7343 or AS7341:
 | `/api/hist`, `/api/hist/reset` | live histogram, and every dataset of the session (histogram + means) |
 | `/api/start?label=<text>`, `/api/stop` | record a new dataset (a 10-reading snapshot; `samples=N` for another count, `samples=0&seconds=N` for a timed recording, `seconds=0` too for until stopped) / stop it |
 | `/api/session/new` | stop any recording and start a new session |
-| `/api/settings?gain=16&atime_ms=153.6&autogain=0&led=0` | sensor settings, LED |
+| `/api/settings?gain=16&atime_ms=153.6&autogain=0&mode=custom&led=0` | sensor settings, LED; `mode` is the light level name recorded in the CSVs |
 | `/api/sessions` | every session and its datasets |
 | `/files/<session>/<file>`, `/files/<session>/all.csv` | download a dataset, or a whole session as one CSV |
 | `/api/poweroff?confirm=1`, `/api/reboot?confirm=1` | saves any recording, flushes the disks and powers the board off / restarts it (the page's ⏻ Shut down / ↻ Restart) |

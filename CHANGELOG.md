@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-11-29 — Light levels for dim light
+
+- Page: **Light level** menu on the Sensor card: Auto, Bright (1×, 50 ms), Indoor (16×, 100 ms), Low
+  light (256×, 300 ms), Very low light (512×, 614 ms), Custom. Replaces the auto-gain tick box.
+- **Auto** now also lengthens the integration time once the gain is at its maximum (and shortens it again
+  in brighter light), and holds still while a snapshot records.
+- AS7341/AS7343: **512×** gain added (both chips have it).
+- "Range" uses the brightest band, warns under 2% of full scale ("too dark to measure well") and says
+  what to do when saturated.
+- Gain in the output data: each CSV row already had `gain` and `atime_ms`; now each file's header has
+  `# light_level=… gain=… atime_ms=… auto_gain=…`, `datasets.tsv` gains `gain`, `atime_ms` and
+  `light_level` columns (`mixed` if they changed during a snapshot; older files still read), and
+  `/api/hist` and `/api/live` report them.
+- Prompted by readings of 0–3 counts at 4× under a keyboard backlight: noise-limited, so they jumped.
+
 ## 2026-11-29 — Plug and play, whatever happens
 
 - A Mac had been asking the board for an address for 9 hours with no answer: the board was most likely
