@@ -162,7 +162,13 @@ generates doesn't parse.
 The image brings up a USB **NCM** network gadget (the YOLO board's method). macOS, Linux and Windows 11
 have the NCM driver built in; Windows 10 has no driver for it in most versions (not tested). On the link:
 
-- The board is always **172.32.0.70**/16.
+- The board is always **172.32.0.70**/16, and also **169.254.70.70**/16 (link-local). If a laptop
+  ever gives up waiting for DHCP and takes a 169.254 address of its own (macOS does this after about a
+  minute), it can still reach the board there, and `luckfox.local` answers with whichever address is on
+  the asker's subnet. The tools try 169.254.70.70 by themselves.
+- A **health check** (`S99usb0config`, every 5 s) puts back the addresses, the DHCP server and the mDNS
+  responder if any of them is ever lost or dies, so a long run or many replugs never leave the board
+  unreachable.
 - The board runs a **DHCP server** (`dnsmasq`, [`/etc/dnsmasq.conf`](buildroot/overlay-tcs/etc/dnsmasq.conf),
   started by `S51dnsmasq`). The laptop gets **172.32.0.1** (its end of the link always has the same MAC);
   any other client gets one from 172.32.0.100–199. It sends **no router and no DNS server**, and runs no
@@ -175,6 +181,9 @@ have the NCM driver built in; Windows 10 has no driver for it in most versions (
   address.
 - The logger's page is on port **80** as well as 8081, so no port number is needed.
 - The board's own DHCP client (`dhcpcd`) is kept off `usb0`.
+
+`tools/deploy.sh` also brings a board already running this image up to date (the two start-up scripts
+and the mDNS responder), so these improvements need no reflash.
 
 To test the image: flash it, set the laptop's USB network back to automatic/DHCP if it was set by hand,
 plug in, wait ~20 s and open http://luckfox.local/. On a Mac, `ipconfig getifaddr en<N>` (or the Network
@@ -264,8 +273,10 @@ The web page uses the same layout and style as the YOLO project's page:
   "pale" for a tint and "white" when almost colourless. Without the lamp calibration (see
   [Calibration](#calibration)) the sensor's own channel sensitivities aren't corrected for, so use it to
   compare filters, not as an absolute colour measurement.
-- **⏻ Shut down** (top right): asks first, saves any recording, then powers the board off. Unplug it
-  once its LEDs settle (about 10 s). Plugging it back in boots it and the logger starts by itself
+- **⏻ Shut down** (top right): asks first, saves any recording, disconnects the USB link (the laptop
+  sees the board go away), then halts the board. On this board a halt doesn't cut the power: USB keeps
+  it powered, and only unplugging and replugging starts it again. Unplug it once its LEDs settle
+  (about 10 s). Plugging it back in boots it and the logger starts by itself
   (installed as a boot service by `deploy.sh`); the page reconnects on its own.
 - **↻ Restart** (green, next to the red ⏻ Shut down): asks first, saves any recording, restarts the
   board. The logger starts again and the page reconnects by itself in about 30 s.

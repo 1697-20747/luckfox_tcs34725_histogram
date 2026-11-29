@@ -1329,6 +1329,18 @@ static void *poweroff_thread(void *arg)
     sync();
     if (opt_sim) { fprintf(stderr, "tcs_logger: (sim) would %s now\n", reboot ? "reboot" : "power off"); return NULL; }
     fprintf(stderr, "tcs_logger: %s (from web page)\n", reboot ? "rebooting" : "powering off");
+    if (!reboot) {
+        /* On this board "poweroff" only halts the CPU: USB power keeps the USB
+         * device alive, so the laptop would go on seeing a network adapter that
+         * never answers. Stop the USB watcher (S99usb0config), then unplug the
+         * USB gadget, so the laptop sees the board go away. */
+        FILE *f = fopen("/tmp/.tcs_poweroff", "w");
+        if (f) fclose(f);
+        if (system("pkill -f S99usb0config; "
+                   "echo none > /sys/kernel/config/usb_gadget/rockchip/UDC") != 0)
+            fprintf(stderr, "tcs_logger: could not unplug the USB gadget\n");
+        sleep(1);
+    }
     if (system(reboot ? "reboot" : "poweroff") != 0 && system(reboot ? "/sbin/reboot -f" : "/sbin/poweroff -f") != 0)
         fprintf(stderr, "tcs_logger: %s failed\n", reboot ? "reboot" : "poweroff");
     return NULL;

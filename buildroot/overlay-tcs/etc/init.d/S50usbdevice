@@ -392,6 +392,10 @@ run_binary()
 	sleep .5
 	ifconfig usb0 172.32.0.70
 	ifconfig usb0 up
+	# luckfox_tcs34725_histogram: a fixed link-local address as well, so a
+	# laptop that gave up waiting for DHCP (and took a 169.254 address itself)
+	# can still reach the board, at 169.254.70.70 or luckfox.local
+	ip addr add 169.254.70.70/16 dev usb0 label usb0:1 2>/dev/null
 	fi
 
 }

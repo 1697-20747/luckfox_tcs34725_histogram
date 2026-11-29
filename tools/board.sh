@@ -37,7 +37,14 @@ if [ "$BOARD" = adb ] || [ "$BOARD" = usb ]; then need_adb; fi
 # No BOARD given and this computer's SSH key isn't on the board (a new laptop): use ADB over the same
 # USB cable instead, which needs no password. To use SSH from that laptop too, add its key once:
 # ssh-copy-id root@172.32.0.70 (password luckfox).
-if [ -z "$BOARD_SET" ] && ! ssh "${SSH_OPTS[@]}" -o ConnectTimeout=5 "$BOARD" true 2>/dev/null; then
+# If this laptop has no 172.32.0.1 yet (it gave up on the board's DHCP and took a
+# 169.254 address), the board is also at the link-local 169.254.70.70.
+if [ -z "$BOARD_SET" ] && ! ssh "${SSH_OPTS[@]}" -o ConnectTimeout=5 "$BOARD" true 2>/dev/null &&
+   ssh "${SSH_OPTS[@]}" -o ConnectTimeout=5 root@169.254.70.70 true 2>/dev/null; then
+    echo "board.sh: using the link-local address 169.254.70.70" >&2
+    BOARD=root@169.254.70.70
+fi
+if [ -z "$BOARD_SET" ] && [ "$BOARD" = root@172.32.0.70 ] && ! ssh "${SSH_OPTS[@]}" -o ConnectTimeout=5 "$BOARD" true 2>/dev/null; then
     if command -v adb >/dev/null && adb get-state >/dev/null 2>&1; then
         echo "board.sh: no SSH key login to $BOARD; using ADB over USB" >&2
         BOARD=adb

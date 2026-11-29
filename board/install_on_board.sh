@@ -40,6 +40,25 @@ else
     cp "$SRC/S99tcs_logger" /etc/init.d/S99tcs_logger && chmod 755 /etc/init.d/S99tcs_logger
 fi
 
+# This project's Buildroot image (it has S51dnsmasq): bring its USB link up
+# to date too, so plug and play improves without a reflash. Takes effect now
+# (link-local address, health check, responder) and fully on the next boot.
+if [ $SYSTEMD = 0 ] && [ -x /etc/init.d/S51dnsmasq ] && [ -d "$SRC/usblink" ]; then
+    for f in S50usbdevice S99usb0config; do
+        cp "$SRC/usblink/$f" /etc/init.d/$f.new && chmod 755 /etc/init.d/$f.new && mv -f /etc/init.d/$f.new /etc/init.d/$f
+    done
+    if [ -x "$SRC/usblink/luckfox-mdns" ]; then
+        cp "$SRC/usblink/luckfox-mdns" /usr/bin/luckfox-mdns.new && chmod 755 /usr/bin/luckfox-mdns.new &&
+            mv -f /usr/bin/luckfox-mdns.new /usr/bin/luckfox-mdns
+        killall luckfox-mdns 2>/dev/null || true      # S52mdns's loop restarts it, new binary
+    fi
+    ip addr show usb0 2>/dev/null | grep -q "169.254.70.70/" ||
+        ip addr add 169.254.70.70/16 dev usb0 label usb0:1 2>/dev/null || true
+    pkill -f S99usb0config 2>/dev/null || true       # restart the USB watcher with the new script
+    /etc/init.d/S99usb0config start >/dev/null 2>&1 </dev/null &
+    echo "USB link: link-local 169.254.70.70, health check, mDNS updated"
+fi
+
 # I2C2_M0 is disabled in the factory device tree. Luckfox's own luckfox-config
 # applies /etc/luckfox.cfg at every boot (S99luckfoxconfigload, which runs
 # before S99tcs_logger), so enabling it there needs no firmware change.

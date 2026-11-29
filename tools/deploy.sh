@@ -13,6 +13,11 @@ STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 cp "$ROOT/build/board/tcs_logger" "$ROOT"/board/{S99tcs_logger,tcs_logger.service,tcs_logger.env,install_on_board.sh} "$STAGE/"
 cp -R "$ROOT/www" "$STAGE/www"
+# USB link files of this project's Buildroot image (installed there only):
+# link-local fallback, health check, mDNS responder
+mkdir -p "$STAGE/usblink"
+cp "$ROOT"/buildroot/overlay-tcs/etc/init.d/{S50usbdevice,S99usb0config} "$STAGE/usblink/"
+[ -x "$ROOT/build/board/luckfox-mdns" ] && cp "$ROOT/build/board/luckfox-mdns" "$STAGE/usblink/"
 find "$STAGE" -name '.DS_Store' -delete
 
 board_push "$STAGE" /tmp/tcs_install

@@ -4,7 +4,9 @@
  * with nothing installed: macOS, Windows 10/11 and desktop Linux (Avahi)
  * resolve .local names this way. It answers A queries for NAME.local with the
  * IPv4 address of the interface the query came in on (172.32.0.70 over USB,
- * the Wi-Fi or Ethernet address there), and nothing else: no services, no
+ * the Wi-Fi or Ethernet address there); when that interface has more than one
+ * address (usb0 also has the link-local 169.254.70.70 as usb0:1, for a laptop
+ * that gave up on DHCP), the one on the asker's subnet. Nothing else: no services, no
  * announcing, no probing. An AAAA (IPv6) query gets an NSEC record saying the
  * name has only an A record (RFC 6762 6.1); without it macOS waits 5 s for an
  * IPv6 answer before every lookup. Interfaces come and go (usb0 is reconfigured on
@@ -73,8 +75,8 @@ static int put_name(uint8_t *p, int off, const char *name)   /* dotted -> labels
     return off;
 }
 
-/* IPv4 interfaces other than loopback: index and address */
-static struct { int idx; struct in_addr addr; } ifs[MAX_IFS];
+/* IPv4 addresses other than loopback: interface index, address and netmask */
+static struct { int idx; struct in_addr addr, mask; } ifs[MAX_IFS];
 static int n_ifs;
 
 static void scan_interfaces(int s, struct in_addr group)
@@ -88,14 +90,35 @@ static void scan_interfaces(int s, struct in_addr group)
         if (r->ifr_addr.sa_family != AF_INET) continue;
         struct in_addr a = ((struct sockaddr_in *)&r->ifr_addr)->sin_addr;
         if ((ntohl(a.s_addr) >> 24) == 127) continue;
-        int idx = (int)if_nametoindex(r->ifr_name);
+        char dev[IFNAMSIZ];
+        snprintf(dev, sizeof dev, "%s", r->ifr_name);
+        dev[strcspn(dev, ":")] = 0;                       /* alias usb0:1 -> usb0 */
+        int idx = (int)if_nametoindex(dev);
         if (idx <= 0) continue;
+        struct ifreq mr;
+        memset(&mr, 0, sizeof mr);
+        snprintf(mr.ifr_name, sizeof mr.ifr_name, "%s", r->ifr_name);
+        ifs[n_ifs].mask.s_addr = ioctl(s, SIOCGIFNETMASK, &mr) == 0
+            ? ((struct sockaddr_in *)&mr.ifr_addr)->sin_addr.s_addr : htonl(0xffffff00);
         struct ip_mreqn m = {.imr_multiaddr = group, .imr_ifindex = idx};
         setsockopt(s, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof m);   /* EADDRINUSE: already in */
         ifs[n_ifs].idx = idx;
         ifs[n_ifs].addr = a;
         n_ifs++;
     }
+}
+
+/* this board's address to give an asker on interface ifidx: the one on the
+ * asker's subnet, else the interface's first (main) address */
+static struct in_addr pick(int ifidx, struct in_addr from)
+{
+    struct in_addr first = {0};
+    for (int i = 0; i < n_ifs; i++) {
+        if (ifs[i].idx != ifidx) continue;
+        if (((ifs[i].addr.s_addr ^ from.s_addr) & ifs[i].mask.s_addr) == 0) return ifs[i].addr;
+        if (!first.s_addr) first = ifs[i].addr;
+    }
+    return first;
 }
 
 int main(int argc, char **argv)
@@ -140,14 +163,11 @@ int main(int argc, char **argv)
         for (struct cmsghdr *c = CMSG_FIRSTHDR(&mh); c; c = CMSG_NXTHDR(&mh, c))
             if (c->cmsg_level == IPPROTO_IP && c->cmsg_type == IP_PKTINFO)
                 ifidx = ((struct in_pktinfo *)CMSG_DATA(c))->ipi_ifindex;
-        struct in_addr me = {0};
-        for (int i = 0; i < n_ifs; i++)
-            if (ifs[i].idx == ifidx) me = ifs[i].addr;
+        struct in_addr me = pick(ifidx, from.sin_addr);
         if (!me.s_addr) {                                     /* new interface: rescan once */
             scan_interfaces(s, group);
             last_scan = time(NULL);
-            for (int i = 0; i < n_ifs; i++)
-                if (ifs[i].idx == ifidx) me = ifs[i].addr;
+            me = pick(ifidx, from.sin_addr);
             if (!me.s_addr) continue;
         }
 

@@ -31,14 +31,34 @@ usb0_config() {
 		else
 			echo "usb0 config success"
 		fi
+		# luckfox_tcs34725_histogram: link-local fallback (see S50usbdevice)
+		ip addr show usb0 | grep -q "169.254.70.70/" ||
+			ip addr add 169.254.70.70/16 dev usb0 label usb0:1 2>/dev/null
 	else
 		echo "usb0 is using host mode"
 	fi
 }
 
+# luckfox_tcs34725_histogram: every few seconds, put back anything the laptop
+# needs to find the board (address, link-local fallback, DHCP, mDNS) should it
+# ever be lost or have died, so a replug or a long run never leaves the board
+# unreachable.
+usb_health() {
+	ip addr show usb0 2>/dev/null | grep -q "inet $TARGET_IP/" || usb0_config
+	ip addr show usb0 2>/dev/null | grep -q "169.254.70.70/" ||
+		ip addr add 169.254.70.70/16 dev usb0 label usb0:1 2>/dev/null
+	[ -x /etc/init.d/S51dnsmasq ] && ! pidof dnsmasq >/dev/null && /etc/init.d/S51dnsmasq start
+	[ -x /usr/bin/luckfox-mdns ] && ! pidof luckfox-mdns >/dev/null && sleep 6 &&
+		! pidof luckfox-mdns >/dev/null && /etc/init.d/S52mdns restart
+}
+
 usb_reset() {
 	while true; do
+		# shutting down (tcs_logger's Shut down unplugs the USB gadget first,
+		# so the laptop sees the board go): leave USB alone from now on
+		[ -e /tmp/.tcs_poweroff ] && exit 0
 		last_line=$(dmesg | grep "$USB_KEYWORD" | tail -n 1)
+		usb_health >/dev/null 2>&1
 
 		if [[ "$last_line" == *"DISCONNECTED"* ]]; then
 			echo "Detected USB DISCONNECTED."

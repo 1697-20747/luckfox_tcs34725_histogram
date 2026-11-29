@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-11-29 — Plug and play, whatever happens
+
+- A Mac had been asking the board for an address for 9 hours with no answer: the board was most likely
+  halted by Shut down and left plugged in. On this board a halt keeps the USB device alive, so the Mac
+  kept seeing a network adapter that never answered. Fixes:
+  - **Shut down** now stops the USB watcher and unplugs the USB gadget before halting, so the laptop sees
+    the board go away; only a replug starts it again (as before).
+  - usb0 also gets the **link-local 169.254.70.70/16**, so a laptop that gave up on DHCP still reaches the
+    board; `luckfox-mdns` answers `luckfox.local` with the address on the asker's subnet.
+    `tools/board.sh` tries 169.254.70.70 before ADB.
+  - `S99usb0config` checks every 5 s and restores the address, the link-local address, dnsmasq and
+    luckfox-mdns if any is lost.
+  - `tools/build.sh` also builds `luckfox-mdns`; `tools/deploy.sh` installs the two start-up scripts and
+    the responder on a board running this image (no reflash needed).
+- Calibration deployed to the board. Tested on the board: deploy, reboot (back in 21 s, Mac got
+  172.32.0.1 by itself, both addresses at boot), mDNS answer. Not tested: Shut down's USB unplug and the
+  169.254 path from a Mac without 172.32.0.1.
+
 ## 2026-11-28 — Calibration
 
 - **Calibration** card (AS7341/AS7343): 1 dark (sensor covered), 2 halogen/incandescent lamp of known
